@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Original burger icon for the "Bun & Run" demo brand. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- top bun -->
+    <path android:fillColor="#F4A73B"
+        android:pathData="M30,52 C30,37 42,30 54,30 C66,30 78,37 78,52 Z" />
+    <!-- sesame seeds -->
+    <path android:fillColor="#FFF3D6"
+        android:pathData="M44,39 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0 Z M53,36 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0 Z M62,40 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0 Z M38,46 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0 Z M68,46 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0 Z" />
+    <!-- lettuce -->
+    <path android:fillColor="#7CB342"
+        android:pathData="M28,53 L80,53 L80,57 Q76,60 72,57 Q68,60 64,57 Q60,60 56,57 Q52,60 48,57 Q44,60 40,57 Q36,60 32,57 Q30,59 28,57 Z" />
+    <!-- cheese -->
+    <path android:fillColor="#FFCA28"
+        android:pathData="M30,57 L78,57 L78,60.5 L61,60.5 L56,65 L51,60.5 L30,60.5 Z" />
+    <!-- patty -->
+    <path android:fillColor="#6D3B1E"
+        android:pathData="M31,60 H77 A4,4 0 0 1 81,64 V66 A4,4 0 0 1 77,70 H31 A4,4 0 0 1 27,66 V64 A4,4 0 0 1 31,60 Z" />
+    <!-- bottom bun -->
+    <path android:fillColor="#E8952C"
+        android:pathData="M30,71 H78 V74 C78,78 74,80 70,80 H38 C34,80 30,78 30,74 Z" />
+</vector>
