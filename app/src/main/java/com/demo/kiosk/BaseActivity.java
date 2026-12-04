@@ -20,33 +20,34 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
-import android.view.animation.Animation;
-import android.view.animation.ScaleAnimation;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import org.json.JSONObject;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 
-/** Shared look, immersive full-screen handling and small view helpers for every role screen. */
-public abstract class BaseActivity extends Activity {
+/** Shared look (see DESIGN.md), full-screen handling, sync wiring and small view helpers. */
+public abstract class BaseActivity extends Activity implements Sync.Listener {
 
-    // light palette (customer-facing / cashier)
-    public static final int RED = 0xFFD32F2F;
-    public static final int RED_DARK = 0xFFB71C1C;
-    public static final int YELLOW = 0xFFFFB300;
-    public static final int CREAM = 0xFFFFF8E7;
-    public static final int SAND = 0xFFF3E6CC;
-    public static final int INK = 0xFF2B2118;
-    public static final int MUTED = 0xFF7A6A5A;
-    public static final int LINE = 0xFFEADFCB;
-    public static final int GREEN = 0xFF2E7D32;
-    public static final int AMBER = 0xFFEF8F00;
-    public static final int BLUE = 0xFF1565C0;
+    // light: ink on paper, one accent
+    public static final int INK = 0xFF1F1A17;
+    public static final int MUTED = 0xFF5E554D;
+    public static final int PAPER = 0xFFFAF7F2;
+    public static final int LINE = 0xFFE4DCCF;
+    public static final int SAND = 0xFFF1EADF;
     public static final int WHITE = Color.WHITE;
-    // dark palette (kitchen / ready board)
+    public static final int RED = 0xFFC62828;      // accent: primary action and brand only
+    public static final int RED_DARK = 0xFFA51F1F;
+    public static final int YELLOW = 0xFFFFB300;   // kiosk brand second colour
+    // status colours carry meaning only
+    public static final int AMBER = 0xFFB26A00;
+    public static final int BLUE = 0xFF1E5AA8;
+    public static final int GREEN = 0xFF2E7D32;
+    // dark: kitchen and order board
     public static final int DARK_BG = 0xFF14171C;
     public static final int DARK_CARD = 0xFF1F242C;
     public static final int DARK_LINE = 0xFF2E3440;
@@ -66,6 +67,30 @@ public abstract class BaseActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (!needsPairing()) return;
+        if (!Api.paired()) {
+            goSetup();
+            return;
+        }
+        sync().addListener(this);
+        sync().start();
+        onSyncChanged();
+    }
+
+    /** Role screens need a paired device; the setup screen itself does not. */
+    protected boolean needsPairing() {
+        return true;
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        sync().removeListener(this);
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) hideSystemBars(getWindow());
@@ -76,6 +101,20 @@ public abstract class BaseActivity extends Activity {
         handler.removeCallbacksAndMessages(null);
         dismissDialog();
         super.onDestroy();
+    }
+
+    @Override
+    public final void onSyncChanged() {
+        if (sync().unpaired()) {
+            toast("This device was unpaired in the backoffice.");
+            goSetup();
+            return;
+        }
+        onSync();
+    }
+
+    /** Called on the main thread whenever orders, the catalog or the connection state change. */
+    protected void onSync() {
     }
 
     @SuppressWarnings("deprecation")
@@ -89,25 +128,163 @@ public abstract class BaseActivity extends Activity {
                         | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
     }
 
-    public OrderStore store() {
-        return App.get().store();
+    public Sync sync() {
+        return App.get().sync();
     }
 
-    // ---------------------------------------------------------------- navigation
-    public void exitToLauncher() {
-        Intent i = new Intent(this, LauncherActivity.class);
-        i.putExtra(LauncherActivity.EXTRA_STAY, true);
-        i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+    public Catalog catalog() {
+        return sync().catalog();
+    }
+
+    public String storeName() {
+        Catalog c = catalog();
+        return c == null || c.storeName.isEmpty() ? "Bun & Run" : c.storeName;
+    }
+
+    public void call(Sync.Task task, Sync.Callback cb) {
+        sync().call(task, cb);
+    }
+
+    // ---------------------------------------------------------------- pairing and device menu
+    public void goSetup() {
+        Api.clearPairing();
+        sync().reset();
+        Intent i = new Intent(this, SetupActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         startActivity(i);
         finish();
     }
 
-    public void confirmExit() {
-        ask("Leave this screen?", "Staff only: go back to the role menu.", "Role Menu", this::exitToLauncher);
+    /** Staff-only menu behind a manager PIN. Opened by long-pressing the store name on any screen. */
+    public void deviceMenu() {
+        managerPin("Device settings", "A manager PIN is needed to change this device.", pin -> {
+            String info = Api.deviceName() + " · " + Api.role() + "\nServer " + Api.server();
+            AlertDialog d = new AlertDialog.Builder(this)
+                    .setTitle("Device settings")
+                    .setMessage(info)
+                    .setNegativeButton("Close", null)
+                    .setPositiveButton("Unpair this device", (di, w) ->
+                            ask("Unpair this device?", "It stops working until it is paired again with a new code from the backoffice.",
+                                    "Unpair", this::goSetup))
+                    .create();
+            showImmersive(d, -1);
+        });
+    }
+
+    public interface PinOk {
+        void ok(String pin);
+    }
+
+    /** Asks for a manager PIN, checks it with the server, then calls back with the PIN. */
+    public void managerPin(String title, String message, final PinOk onApproved) {
+        LinearLayout c = vertical();
+        c.setBackground(rounded(WHITE, 12));
+        c.setPadding(dp(24), dp(20), dp(24), dp(16));
+        c.addView(tv(title, 20, INK, true));
+        c.addView(tv(message, 15, MUTED, false), top(MATCH, 4));
+        final TextView dots = centered(PinPad.dots(0), 30, INK, true);
+        c.addView(dots, top(MATCH, 14));
+        final TextView err = centered("", 14, RED, false);
+        c.addView(err, top(MATCH, 4));
+        final Dialog d = cardDialog(c);
+        PinPad pad = new PinPad(this, dots, (pin, reset) -> {
+            err.setText("Checking…");
+            call(() -> {
+                JSONObject b = new JSONObject();
+                b.put("pin", pin);
+                return Api.post("/api/device/verify-manager", b);
+            }, (r, error, code) -> {
+                if (error != null) {
+                    err.setText(error);
+                    reset.run();
+                    return;
+                }
+                d.dismiss();
+                onApproved.ok(pin);
+            });
+        });
+        c.addView(pad.view, top(MATCH, 8));
+        TextView cancel = outlineButton("Cancel", MUTED, 15);
+        cancel.setOnClickListener(v -> d.dismiss());
+        c.addView(cancel, top(MATCH, 12));
+        showImmersive(d, Math.min(screenWidth() - dp(32), dp(380)));
+    }
+
+    // ---------------------------------------------------------------- staff sign-in (till and kitchen)
+    public boolean staffSignedIn() {
+        return !Api.staffToken().isEmpty();
+    }
+
+    /** Full-screen PIN sign-in for staff devices. Calls onSignedIn after a successful login. */
+    public View staffLoginView(String heading, boolean dark, final Runnable onSignedIn) {
+        int bg = dark ? DARK_BG : PAPER;
+        int fg = dark ? DARK_TEXT : INK;
+        int sub = dark ? DARK_MUTED : MUTED;
+        LinearLayout col = vertical();
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView store = centered(storeName(), 18, sub, true);
+        store.setOnLongClickListener(v -> {
+            deviceMenu();
+            return true;
+        });
+        col.addView(store, new LinearLayout.LayoutParams(MATCH, WRAP));
+        col.addView(centered(heading, 28, fg, true), top(MATCH, 6));
+        col.addView(centered("Enter your 4-digit PIN", 17, sub, false), top(MATCH, 4));
+        final TextView dots = centered(PinPad.dots(0), 34, fg, true);
+        col.addView(dots, top(MATCH, 18));
+        final TextView err = centered("", 15, dark ? 0xFFFF8A80 : RED, false);
+        col.addView(err, top(MATCH, 4));
+        PinPad pad = new PinPad(this, dots, (pin, reset) -> {
+            err.setText("");
+            call(() -> {
+                JSONObject b = new JSONObject();
+                b.put("pin", pin);
+                return Api.post("/api/staff/login", b);
+            }, (r, error, code) -> {
+                reset.run();
+                if (error != null) {
+                    err.setText(error);
+                    return;
+                }
+                JSONObject s = r.optJSONObject("staff");
+                Api.saveStaff(r.optString("token"), s == null ? "" : s.optString("name"), s == null ? "" : s.optString("role"));
+                onSignedIn.run();
+            });
+        });
+        col.addView(pad.view, top(MATCH, 12));
+        col.addView(centered(Api.deviceName(), 13, sub, false), top(MATCH, 16));
+
+        LinearLayout outer = vertical();
+        outer.setGravity(Gravity.CENTER);
+        outer.setBackgroundColor(bg);
+        outer.setPadding(dp(16), dp(24), dp(16), dp(24));
+        outer.addView(col, new LinearLayout.LayoutParams(Math.min(screenWidth() - dp(32), dp(380)), WRAP));
+        android.widget.ScrollView sc = new android.widget.ScrollView(this);
+        sc.setFillViewport(true);
+        sc.setBackgroundColor(bg);
+        sc.addView(outer, new android.widget.FrameLayout.LayoutParams(MATCH, WRAP));
+        return sc;
+    }
+
+    /** Ends the staff session on the server and on this device. */
+    public void signOut(final Runnable after) {
+        call(() -> Api.post("/api/staff/logout", null), (r, error, code) -> {
+            Api.clearStaff();
+            after.run();
+        });
+    }
+
+    /** True if the server said the staff session ended; clears it so the screen shows the PIN pad. */
+    public boolean sessionEnded(String code) {
+        if ("SIGNED_OUT".equals(code)) {
+            Api.clearStaff();
+            toast("Signed out. Enter your PIN to continue.");
+            return true;
+        }
+        return false;
     }
 
     // ---------------------------------------------------------------- dialogs
-    /** Shows a dialog without bringing back the system bars. Only one tracked dialog at a time. */
     public void showImmersive(Dialog d, int width) {
         dismissDialog();
         openDialog = d;
@@ -123,7 +300,7 @@ public abstract class BaseActivity extends Activity {
         }
     }
 
-    /** Full-screen overlay dialog (used by the payment simulator). Not tracked by dismissDialog(). */
+    /** Full-screen overlay dialog (payment simulator). Not tracked by dismissDialog(). */
     public void showOverlay(Dialog d) {
         Window w = d.getWindow();
         if (w != null) {
@@ -167,7 +344,6 @@ public abstract class BaseActivity extends Activity {
         showImmersive(d, -1);
     }
 
-    /** A rounded white dialog card; caller fills it and calls showImmersive. */
     public Dialog cardDialog(View content) {
         Dialog d = new Dialog(this);
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -176,7 +352,7 @@ public abstract class BaseActivity extends Activity {
         return d;
     }
 
-    // ---------------------------------------------------------------- sizes
+    // ---------------------------------------------------------------- sizes and layouts
     public int dp(float v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
@@ -190,7 +366,6 @@ public abstract class BaseActivity extends Activity {
         return m.widthPixels / m.density;
     }
 
-    // ---------------------------------------------------------------- layouts
     public LinearLayout vertical() {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
@@ -235,6 +410,7 @@ public abstract class BaseActivity extends Activity {
         t.setText(s);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         t.setTextColor(color);
+        t.setFontFeatureSettings("tnum");
         if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
         return t;
     }
@@ -249,6 +425,13 @@ public abstract class BaseActivity extends Activity {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
         g.setCornerRadius(dp(radiusDp));
+        return g;
+    }
+
+    /** Flat surface with a 1 dp line, the default panel look. */
+    public GradientDrawable bordered(int fill, int stroke, float radiusDp) {
+        GradientDrawable g = rounded(fill, radiusDp);
+        g.setStroke(dp(1), stroke);
         return g;
     }
 
@@ -271,34 +454,40 @@ public abstract class BaseActivity extends Activity {
         return new RippleDrawable(ColorStateList.valueOf(0x22000000), rounded(color, radiusDp), rounded(WHITE, radiusDp));
     }
 
-    /** Label pill. Not clickable unless a click listener is set later. */
+    public RippleDrawable pressableBordered(int fill, int stroke, float radiusDp) {
+        return new RippleDrawable(ColorStateList.valueOf(0x22000000), bordered(fill, stroke, radiusDp), rounded(WHITE, radiusDp));
+    }
+
+    /** Status label. Not clickable unless a click listener is set later. */
     public TextView chip(String s, int bg, int fg, float sp) {
         TextView t = tv(s, sp, fg, true);
         t.setGravity(Gravity.CENTER);
         t.setBackground(rounded(bg, 50));
-        t.setPadding(dp(12), dp(4), dp(12), dp(4));
+        t.setPadding(dp(10), dp(3), dp(10), dp(3));
         return t;
     }
 
     public TextView solidButton(String s, int bg, int fg, float sp) {
         TextView t = tv(s, sp, fg, true);
         t.setGravity(Gravity.CENTER);
-        t.setBackground(pressable(bg, 14));
+        t.setBackground(pressable(bg, 8));
         t.setPadding(dp(18), dp(14), dp(18), dp(14));
         t.setClickable(true);
+        t.setMinHeight(dp(48));
         return t;
     }
 
     public TextView outlineButton(String s, int color, float sp) {
         TextView t = tv(s, sp, color, true);
         GradientDrawable g = new GradientDrawable();
-        g.setCornerRadius(dp(14));
-        g.setStroke(dp(2), color);
+        g.setCornerRadius(dp(8));
+        g.setStroke(dp(1), color);
         g.setColor(Color.TRANSPARENT);
-        t.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22000000), g, rounded(WHITE, 14)));
+        t.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22000000), g, rounded(WHITE, 8)));
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(16), dp(10), dp(16), dp(10));
         t.setClickable(true);
+        t.setMinHeight(dp(44));
         return t;
     }
 
@@ -307,10 +496,11 @@ public abstract class BaseActivity extends Activity {
         t.setGravity(Gravity.CENTER);
         GradientDrawable g = new GradientDrawable();
         g.setShape(GradientDrawable.OVAL);
-        g.setStroke(dp(2), color);
+        g.setStroke(dp(1), color);
         g.setColor(fill);
-        t.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33D32F2F), g, oval(WHITE)));
+        t.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22000000), g, oval(WHITE)));
         t.setClickable(true);
+        t.setContentDescription(s.equals("+") ? "Add one" : "Remove one");
         return t;
     }
 
@@ -345,15 +535,6 @@ public abstract class BaseActivity extends Activity {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 
-    public void pulse(View v) {
-        ScaleAnimation a = new ScaleAnimation(1f, 1.08f, 1f, 1.08f,
-                Animation.RELATIVE_TO_SELF, 0.5f, Animation.RELATIVE_TO_SELF, 0.5f);
-        a.setDuration(800);
-        a.setRepeatMode(Animation.REVERSE);
-        a.setRepeatCount(Animation.INFINITE);
-        v.startAnimation(a);
-    }
-
     // ---------------------------------------------------------------- formatting
     public static String rp(int v) {
         return "Rp " + String.format(Locale.US, "%,d", v).replace(',', '.');
@@ -371,18 +552,18 @@ public abstract class BaseActivity extends Activity {
         return t <= 0 ? "–" : new SimpleDateFormat("HH:mm", Locale.US).format(new Date(t));
     }
 
-    public static String ago(long t) {
-        long s = Math.max(0, (System.currentTimeMillis() - t) / 1000);
-        if (s < 60) return "just now";
-        return (s / 60) + " min ago";
+    /** Minutes since a server timestamp. */
+    public static long minutesSince(long serverMs) {
+        return Math.max(0, (App.get().sync().now() - serverMs) / 60000);
     }
 
-    public static String mmss(long sinceMs) {
-        long s = Math.max(0, (System.currentTimeMillis() - sinceMs) / 1000);
+    /** m:ss since a server timestamp. */
+    public static String mmss(long serverMs) {
+        long s = Math.max(0, (App.get().sync().now() - serverMs) / 1000);
         return String.format(Locale.US, "%d:%02d", s / 60, s % 60);
     }
 
-    public static String typeEmoji(String orderType) {
-        return "Eat In".equals(orderType) ? "🍽️" : "🛍️";
+    public static String newRequestId() {
+        return java.util.UUID.randomUUID().toString();
     }
 }

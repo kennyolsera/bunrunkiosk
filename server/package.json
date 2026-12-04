@@ -1,0 +1,15 @@
+{
+  "name": "bunrun-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Bun & Run store server: backoffice, device API and order board for the demo restaurant suite",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "license": "UNLICENSED"
+}

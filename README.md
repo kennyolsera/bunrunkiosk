@@ -1,68 +1,76 @@
-# Bun & Run Restaurant Suite (dummy Android app)
+# Bun & Run: restaurant demo suite
 
-A demo fast-food restaurant system in one APK with four roles: **Kiosk**, **Cashier**, **Kitchen Display**
-and **Order Ready Board**, plus a **cashless payment simulator**. The menu, orders and payments are all
-simulated. There is no cloud backend and no real money.
+A demo fast-food system with three parts:
 
-## Order flow
+| Part | Runs on | What it does |
+|---|---|---|
+| **Store server + web backoffice** (`server/`) | A laptop on the store Wi-Fi | Keeps the menu, prices, staff, promotions, orders and shifts. Managers run the store from a browser. |
+| **Android app** (`app/`) | Tablets | Each tablet is one of: **kiosk**, **cashier till**, **kitchen screen**, **order ready board**. |
+| **TV order board** | Any browser or smart TV | `http://LAPTOP-IP:8080/board` |
+
+Everything is simulated: there is no cloud and no real money. The brand "Bun & Run" is invented for the demo.
+
+## 1. Start the store server (laptop)
+
+1. Install **Node.js 22.13 or newer** (24 LTS recommended) from nodejs.org. Nothing else is needed: no `npm install`.
+2. In a terminal:
+   ```
+   cd server
+   node server.js
+   ```
+3. The first run creates demo data and prints:
+   - the backoffice address, e.g. `http://192.168.1.20:8080/admin/`
+   - the manager sign-in (`manager@bunrun.local` and a random password)
+   - demo PINs: **9999** store manager, **1111** cashier, **2222** kitchen
+
+   Change these in the backoffice under **Staff**.
+4. Windows may ask whether Node can use the network. Allow it on **private networks**, or the tablets cannot connect.
+
+Options: `--port 9000`, `--db path/to/file.db`, `--reset-admin` (prints a new manager password). Data is kept in `server/data/bunrun.db`.
+
+## 2. Pair each tablet
+
+1. In the backoffice, open **Devices → Pair a device**. Choose the role (kiosk, cashier till, kitchen screen or order board) and a name.
+2. Install the APK on the tablet and open it. Enter the **server address** and the **6-digit code**.
+3. The tablet opens in its role and stays in it.
+   - **Cashier and kitchen screens** ask for a staff PIN.
+   - **Kiosk and board** have no sign-in.
+
+To unpair or change a tablet: long-press the store name on its screen and enter a manager PIN.
+
+## 3. A demo run
+
+1. **Backoffice → Campaigns:** the seeded "Happy hour drinks" gives 20% off drinks on weekdays, 15:00–17:00. Edit the times so it runs now, and the kiosk shows the banner and the reduced prices within seconds.
+2. **Kiosk:** order a meal, apply voucher `WELCOME10` (10% off, Rp 50.000 minimum spend), and pay by card in the simulator. You get an order number.
+3. **Kiosk:** place a second order with **Pay at the counter**.
+4. **Cashier** (PIN 1111): open the till with the starting cash. The kiosk order appears under **To pay**: take payment.
+   - split it, for example part cash with change and part QRIS
+   - ring up a counter order with a 20% discount; the manager PIN 9999 is asked at pay
+5. **Kitchen** (PIN 2222): tickets turn amber after 4 minutes and red after 8. Tap items to tick them off, then **Bump**.
+6. **Order board / TV:** the number moves to "Ready to collect".
+7. **Cashier:** under **Ready to hand over**, tap the order. Then **Find order → Refund items**, and **Drawer → Close shift** with a cash count.
+8. **Backoffice → Reports:** sales, products sold, payments (including declined attempts), promotions, staff, kitchen times, and shifts and cash. Every report has **Download CSV**.
+
+## 4. Build the APK
+
+Push to GitHub: the **Build** workflow runs the server tests, then builds `app-debug.apk`. Download both from **Actions → latest run → Artifacts**.
+
+Alternatively, build the APK in Android Studio with **Build → Build APK(s)**, or run `./gradlew assembleDebug`.
+
+## 5. How it fits together
+
+- All prices, campaigns, vouchers, discounts and tax are worked out **on the server** (ADR-002). Devices ask for a quote and show it, so the kiosk, the till and the reports can never disagree.
+- Devices poll `/api/sync` every 1.5 s. A menu or price change shows up on every tablet within a few seconds.
+- **Access:**
+  - managers sign in to the backoffice with email and password
+  - staff sign in on tablets with a PIN, and the role decides which tablets they can use
+  - every tablet is paired with a one-time code and can be unpaired from the backoffice
+  - cancelling a paid order, refunds, and discounts above 10% need a manager PIN
+- More detail lives in `.10x/`: the design spec, the ADRs and the reviews. The UI rules are in `DESIGN.md`. Operations are in `docs/RUNBOOK.md`.
+
+## 6. Tests
 
 ```
-Kiosk ── card/QRIS (simulated) ──────────────┐
-  └─ "Pay at Counter" → Cashier: To Pay ──────┤
-Cashier: New Order ── cash/card/QRIS/e-wallet ┤
-                                              ▼
-                                     Kitchen Display (PREPARING)
-                                              │  BUMP
-                                              ▼
-                       Order Ready Board shows the number in green (READY)
-                                              │  Cashier "Hand Over" or long-press on board
-                                              ▼
-                                         COLLECTED
+cd server && npm test
 ```
-
-| Role | What it does |
-|---|---|
-| 🖐️ **Self-Order Kiosk** | Eat in or take away → menu → meal and size options → review → pay by card or QRIS, or choose Pay at Counter → order number and receipt. 90-second idle reset. |
-| 🧾 **Cashier (POS)** | **New Order**: fast menu grid with cash (quick-tender buttons, change due), card, QRIS or e-wallet. **To Pay**: collect payment for kiosk "pay at counter" orders. **Ready**: hand orders over. **All Orders**: order list, paid revenue and average kitchen time. |
-| 🍳 **Kitchen Display** | Paid orders as tickets, oldest first. Header turns green, then amber after 4 min, then red after 8 min. Tap items to tick them off, **BUMP** when done, **Recall** to bring a ticket back. Beeps on new orders. |
-| 📺 **Order Ready Board** | Customer-facing "Preparing" and "Ready, please collect" columns. Plays a chime and shows a banner when a number turns ready. Staff can long-press a number to mark it collected. |
-| 💳 **Payment simulator** | Card terminal (tap, or insert + PIN), QRIS (fake QR, 60 s expiry) and e-wallet push (phone number, then customer approval). Every step has **Simulate decline** and **Cancel**, and timeouts work. |
-
-Order numbers run from 101 to 999. Prices are in IDR with 10% PB1 tax.
-
-## Running it
-
-### One device (quick demo)
-Open the app, keep **This device only**, and pick a role. Return to the role menu by long-pressing the logo
-(kiosk and board) or tapping **Exit** (cashier and kitchen), then pick another role. All roles share the same orders.
-
-### Several devices on the same Wi-Fi (real store setup)
-1. On the kitchen tablet, choose **This device is the store hub**. The menu shows its IP address. Open **Kitchen Display**.
-2. On the kiosk, cashier and board devices, choose **Connect to a hub**, enter that IP, tap **Save & Connect**, then pick the role.
-3. Optional: any smart TV or laptop browser can show the board at `http://HUB-IP:8686/`.
-4. Tick **Open the chosen role automatically** on dedicated devices.
-
-Keep the app open on the hub device. Orders are kept in memory, so restarting the hub clears them.
-
-Hub API (plain HTTP on port 8686): `GET /api/orders`, `POST /api/orders`, `POST /api/orders/{id}`, `GET /api/ping`.
-
-## Build the APK
-- **GitHub**: push to the repo. The workflow in `.github/workflows/build-apk.yml` builds `app-debug.apk`, which
-  you download from **Actions → latest run → Artifacts**.
-- **Android Studio**: open the folder, then choose Build → Build APK(s).
-- **Command line**: `./gradlew assembleDebug` (needs JDK 17+ and the Android SDK).
-
-Install on Android 8.0+ with `adb install app-debug.apk`, or open the file on the device.
-
-## Code map (`app/src/main/java/com/demo/kiosk/`)
-| File | Purpose |
-|---|---|
-| `MenuData` | Menu items, categories, meal and size options |
-| `Order` | Order model, statuses, totals, JSON |
-| `OrderStore`, `LocalStore`, `RemoteStore` | Order storage: on this device, or on a hub over Wi-Fi |
-| `HubServer` | Built-in HTTP server and TV board web page |
-| `App` | Network mode (standalone, hub or client) |
-| `LauncherActivity` | Role menu and network setup |
-| `KioskActivity`, `CashierActivity`, `KitchenActivity`, `ReadyBoardActivity` | The four roles |
-| `PaymentSim`, `FakeQrView` | Cashless payment simulator |
-| `BaseActivity` | Shared colours, full-screen mode and UI helpers |
+The pricing engine has unit tests. An end-to-end API test runs a whole store day: pairing, PIN rules, quotes, kiosk and counter orders, split payment, approvals, kitchen bump, hand-over, refund, cancel, held orders, cash drawer and shift close, reports, CSV and access revocation.

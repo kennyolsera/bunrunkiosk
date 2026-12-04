@@ -17,29 +17,21 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/**
- * Customer-facing order status screen: "Preparing" and "Ready, please collect".
- * Staff can long-press a ready number to mark it collected.
- */
-public class ReadyBoardActivity extends BaseActivity implements OrderStore.Listener {
+/** Customer-facing order status: "Ready to collect" and "Preparing". Numbers ready in the last 60 s get a static outline. */
+public class ReadyBoardActivity extends BaseActivity {
 
     private static final long SHOW_READY_MS = 10 * 60 * 1000L;
-    private static final long HIGHLIGHT_MS = 60 * 1000L;
+    private static final long NEW_MS = 60 * 1000L;
 
-    private OrderStore store;
-    private List<Order> orders = new ArrayList<>();
     private LinearLayout prepGrid, readyGrid;
-    private TextView clockTv, bannerTv, prepTitle, readyTitle;
-    private final Set<String> seenReady = new HashSet<>();
+    private TextView titleTv, clockTv, bannerTv, prepTitle, readyTitle, footTv;
+    private final Set<Integer> seenReady = new HashSet<>();
     private boolean firstLoad = true;
     private boolean wide;
     private ToneGenerator tone;
 
     private final Runnable hideBanner = () -> {
-        if (bannerTv != null) {
-            bannerTv.clearAnimation();
-            bannerTv.setVisibility(View.GONE);
-        }
+        if (bannerTv != null) bannerTv.setVisibility(View.GONE);
     };
 
     private final Runnable tick = new Runnable() {
@@ -48,7 +40,7 @@ public class ReadyBoardActivity extends BaseActivity implements OrderStore.Liste
         @Override
         public void run() {
             clockTv.setText(clock());
-            if (++n % 15 == 0) render(); // drop expired ready numbers
+            if (++n % 10 == 0) render(); // drops expired ready numbers and outlines
             handler.postDelayed(this, 1000);
         }
     };
@@ -67,17 +59,12 @@ public class ReadyBoardActivity extends BaseActivity implements OrderStore.Liste
     @Override
     protected void onResume() {
         super.onResume();
-        store = store();
-        store.addListener(this);
-        orders = store.snapshot();
-        render();
         handler.post(tick);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        if (store != null) store.removeListener(this);
         handler.removeCallbacks(tick);
     }
 
@@ -88,8 +75,7 @@ public class ReadyBoardActivity extends BaseActivity implements OrderStore.Liste
     }
 
     @Override
-    public void onOrdersChanged() {
-        orders = store.snapshot();
+    protected void onSync() {
         render();
     }
 
@@ -103,7 +89,7 @@ public class ReadyBoardActivity extends BaseActivity implements OrderStore.Liste
     @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
-        confirmExit();
+        deviceMenu();
     }
 
     private void buildPage() {
@@ -115,135 +101,125 @@ public class ReadyBoardActivity extends BaseActivity implements OrderStore.Liste
         LinearLayout bar = horizontal();
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setBackgroundColor(RED);
-        bar.setPadding(dp(24), 0, dp(24), 0);
-        TextView brand = tv("🍔 Bun & Run", 28, WHITE, true);
-        brand.setOnLongClickListener(v -> {
-            confirmExit();
+        bar.setPadding(dp(28), 0, dp(28), 0);
+        titleTv = tv("Order status", 30, WHITE, true);
+        titleTv.setOnLongClickListener(v -> {
+            deviceMenu();
             return true;
         });
-        bar.addView(brand, wrap());
-        TextView label = tv("ORDER STATUS", 18, YELLOW, true);
-        label.setLetterSpacing(0.2f);
-        label.setPadding(dp(20), 0, 0, 0);
-        bar.addView(label, new LinearLayout.LayoutParams(0, WRAP, 1));
-        clockTv = tv(clock(), 26, WHITE, true);
+        bar.addView(titleTv, new LinearLayout.LayoutParams(0, WRAP, 1));
+        clockTv = tv(clock(), 30, WHITE, true);
         bar.addView(clockTv, wrap());
-        page.addView(bar, new LinearLayout.LayoutParams(MATCH, dp(72)));
+        page.addView(bar, new LinearLayout.LayoutParams(MATCH, dp(76)));
 
         LinearLayout body = wide ? horizontal() : vertical();
-
-        LinearLayout prep = vertical();
-        prep.setPadding(dp(24), dp(20), dp(16), dp(20));
-        prepTitle = tv("Preparing", 30, DARK_MUTED, true);
-        prep.addView(prepTitle);
-        ScrollView ps = new ScrollView(this);
-        prepGrid = vertical();
-        ps.addView(prepGrid);
-        prep.addView(ps, top(MATCH, 14));
-        ((LinearLayout.LayoutParams) ps.getLayoutParams()).height = 0;
-        ((LinearLayout.LayoutParams) ps.getLayoutParams()).weight = 1;
-
-        LinearLayout ready = vertical();
-        ready.setBackgroundColor(0xFF16261A);
-        ready.setPadding(dp(24), dp(20), dp(24), dp(20));
-        readyTitle = tv("Ready, please collect", 30, 0xFF81C784, true);
+        LinearLayout ready = section(0xFF17251A);
+        readyTitle = tv("Ready to collect", 34, 0xFF81C784, true);
         ready.addView(readyTitle);
-        ScrollView rs = new ScrollView(this);
-        readyGrid = vertical();
-        rs.addView(readyGrid);
-        ready.addView(rs, top(MATCH, 14));
-        ((LinearLayout.LayoutParams) rs.getLayoutParams()).height = 0;
-        ((LinearLayout.LayoutParams) rs.getLayoutParams()).weight = 1;
-
+        readyGrid = scrollGrid(ready);
+        LinearLayout prep = section(DARK_BG);
+        prepTitle = tv("Preparing", 34, DARK_MUTED, true);
+        prep.addView(prepTitle);
+        prepGrid = scrollGrid(prep);
         if (wide) {
-            body.addView(prep, new LinearLayout.LayoutParams(0, MATCH, 1f));
             body.addView(ready, new LinearLayout.LayoutParams(0, MATCH, 1.4f));
+            body.addView(prep, new LinearLayout.LayoutParams(0, MATCH, 1f));
         } else {
             body.addView(ready, new LinearLayout.LayoutParams(MATCH, 0, 1.4f));
             body.addView(prep, new LinearLayout.LayoutParams(MATCH, 0, 1f));
         }
         page.addView(body, new LinearLayout.LayoutParams(MATCH, 0, 1));
 
-        TextView foot = centered("Your number turns green when your order is ready. Please collect it at the counter.",
-                16, DARK_MUTED, false);
-        foot.setPadding(dp(12), dp(12), dp(12), dp(12));
-        page.addView(foot, new LinearLayout.LayoutParams(MATCH, WRAP));
-
+        footTv = centered("", 18, DARK_MUTED, false);
+        footTv.setPadding(dp(12), dp(14), dp(12), dp(14));
+        page.addView(footTv, new LinearLayout.LayoutParams(MATCH, WRAP));
         frame.addView(page, new FrameLayout.LayoutParams(MATCH, MATCH));
 
-        bannerTv = centered("", 40, WHITE, true);
-        bannerTv.setBackground(rounded(GREEN, 28));
-        bannerTv.setPadding(dp(40), dp(28), dp(40), dp(28));
-        bannerTv.setElevation(dp(12));
+        bannerTv = centered("", 44, WHITE, true);
+        bannerTv.setBackground(rounded(GREEN, 16));
+        bannerTv.setPadding(dp(48), dp(32), dp(48), dp(32));
         bannerTv.setVisibility(View.GONE);
         frame.addView(bannerTv, new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER));
-
         setContentView(frame);
     }
 
+    private LinearLayout section(int bg) {
+        LinearLayout s = vertical();
+        s.setBackgroundColor(bg);
+        s.setPadding(dp(28), dp(22), dp(28), dp(22));
+        return s;
+    }
+
+    private LinearLayout scrollGrid(LinearLayout parent) {
+        ScrollView sc = new ScrollView(this);
+        LinearLayout g = vertical();
+        sc.addView(g);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(MATCH, 0, 1);
+        p.topMargin = dp(16);
+        parent.addView(sc, p);
+        return g;
+    }
+
     private void render() {
-        long now = System.currentTimeMillis();
+        if (readyGrid == null) return;
+        long now = sync().now();
         List<Order> prep = new ArrayList<>();
         List<Order> ready = new ArrayList<>();
         Order newest = null;
-        for (Order o : orders) {
+        for (Order o : sync().orders()) {
             if (Order.PREPARING.equals(o.status)) prep.add(o);
             if (Order.READY.equals(o.status)) {
-                if (seenReady.add(o.id) && !firstLoad) {
-                    if (newest == null || o.readyAt > newest.readyAt) newest = o;
-                }
+                if (seenReady.add(o.id) && !firstLoad && (newest == null || o.readyAt > newest.readyAt)) newest = o;
                 if (now - o.readyAt < SHOW_READY_MS) ready.add(o);
             }
         }
-        firstLoad = false;
+        if (sync().online()) firstLoad = false;
         Collections.sort(prep, (a, b) -> Long.compare(a.kitchenSince(), b.kitchenSince()));
         Collections.sort(ready, (a, b) -> Long.compare(b.readyAt, a.readyAt));
 
-        prepTitle.setText("Preparing (" + prep.size() + ")");
-        readyTitle.setText("Ready, please collect (" + ready.size() + ")");
-        fill(prepGrid, prep, false);
-        fill(readyGrid, ready, true);
+        titleTv.setText(storeName() + ": order status");
+        footTv.setText(sync().online()
+                ? "Your number moves to “Ready to collect” when your food is waiting at the counter."
+                : "Reconnecting to the store server. Numbers may be out of date.");
+        footTv.setTextColor(sync().online() ? DARK_MUTED : YELLOW);
+        fill(readyGrid, ready, true, now);
+        fill(prepGrid, prep, false, now);
         if (newest != null) announce(newest.number);
     }
 
-    private void fill(LinearLayout grid, List<Order> list, boolean isReady) {
+    private void fill(LinearLayout grid, List<Order> list, boolean isReady, long now) {
         grid.removeAllViews();
         if (list.isEmpty()) {
-            grid.addView(tv(isReady ? "No orders ready yet" : "–", 20, DARK_MUTED, false));
+            grid.addView(tv(isReady ? "Nothing waiting" : "No orders in the kitchen", 24, DARK_MUTED, false));
             return;
         }
         float sectionDp = wide ? screenWidthDp() * (isReady ? 1.4f : 1f) / 2.4f : screenWidthDp();
-        int tileDp = isReady ? 150 : 110;
-        int cols = Math.max(2, (int) ((sectionDp - 48) / tileDp));
-        long now = System.currentTimeMillis();
+        int tileDp = isReady ? 170 : 124;
+        int cols = Math.max(2, (int) ((sectionDp - 56) / tileDp));
         LinearLayout row = null;
         for (int i = 0; i < list.size(); i++) {
             if (i % cols == 0) {
                 row = horizontal();
                 grid.addView(row, new LinearLayout.LayoutParams(MATCH, WRAP));
             }
-            final Order o = list.get(i);
-            TextView n = centered(o.number, isReady ? 56 : 36, isReady ? WHITE : DARK_TEXT, true);
-            n.setBackground(rounded(isReady ? GREEN : DARK_CARD, 16));
-            n.setPadding(0, dp(isReady ? 14 : 10), 0, dp(isReady ? 14 : 10));
-            if (isReady) {
-                if (now - o.readyAt < HIGHLIGHT_MS) pulse(n);
-                n.setOnLongClickListener(v -> {
-                    ask("Mark order " + o.number + " as collected?", "Staff only. It will disappear from this board.",
-                            "Collected", () -> store().update(o.id, Order.COLLECTED, null, null, (r, err) -> {
-                                if (r == null) toast(err);
-                            }));
-                    return true;
-                });
+            Order o = list.get(i);
+            TextView n = centered(o.number, isReady ? 64 : 40, isReady ? WHITE : DARK_TEXT, true);
+            if (isReady && now - o.readyAt < NEW_MS) {
+                android.graphics.drawable.GradientDrawable g = rounded(GREEN, 10);
+                g.setStroke(dp(5), WHITE);
+                n.setBackground(g);
+            } else {
+                n.setBackground(rounded(isReady ? GREEN : DARK_CARD, 10));
             }
-            LinearLayout.LayoutParams p = margins(0, WRAP, 6);
+            n.setPadding(0, dp(isReady ? 14 : 10), 0, dp(isReady ? 14 : 10));
+            LinearLayout.LayoutParams p = margins(0, WRAP, 8);
             p.weight = 1;
             row.addView(n, p);
         }
         int rem = list.size() % cols;
         if (row != null && rem != 0) {
             for (int k = rem; k < cols; k++) {
-                LinearLayout.LayoutParams p = margins(0, 1, 6);
+                LinearLayout.LayoutParams p = margins(0, 1, 8);
                 p.weight = 1;
                 row.addView(new View(this), p);
             }
@@ -252,9 +228,8 @@ public class ReadyBoardActivity extends BaseActivity implements OrderStore.Liste
 
     private void announce(String number) {
         if (tone != null) tone.startTone(ToneGenerator.TONE_PROP_ACK, 600);
-        bannerTv.setText("🎉  Order " + number + " is ready!");
+        bannerTv.setText("Order " + number + " is ready");
         bannerTv.setVisibility(View.VISIBLE);
-        pulse(bannerTv);
         handler.removeCallbacks(hideBanner);
         handler.postDelayed(hideBanner, 5000);
     }

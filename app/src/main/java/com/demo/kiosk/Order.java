@@ -1,19 +1,13 @@
 package com.demo.kiosk;
 
 import org.json.JSONArray;
-import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * One customer order. Lifecycle:
- * AWAITING_PAYMENT (kiosk "pay at counter") -> PREPARING (paid, on kitchen screen)
- * -> READY (bumped by kitchen, shown on the ready board) -> COLLECTED (handed over).
- * CANCELLED can happen from AWAITING_PAYMENT or PREPARING.
- */
-public class Order {
+/** An order as stored on the server. Devices never compute its money fields. */
+public final class Order {
 
     public static final String AWAITING_PAYMENT = "AWAITING_PAYMENT";
     public static final String PREPARING = "PREPARING";
@@ -21,93 +15,100 @@ public class Order {
     public static final String COLLECTED = "COLLECTED";
     public static final String CANCELLED = "CANCELLED";
 
-    public static final String SRC_KIOSK = "KIOSK";
-    public static final String SRC_COUNTER = "COUNTER";
-
-    public static final double TAX_RATE = 0.10; // PB1 restaurant tax (Indonesia)
-
-    public static class Line {
-        public String itemId = "", name = "", emoji = "", option;
-        public int unitPrice, qty;
-
-        public Line() {
-        }
-
-        public Line(MenuData.Item it, MenuData.Opt opt, int qty) {
-            this.itemId = it.id;
-            this.name = it.name;
-            this.emoji = it.emoji;
-            this.option = opt == null ? null : opt.label;
-            this.unitPrice = it.price + (opt == null ? 0 : opt.extra);
-            this.qty = qty;
-        }
+    public static final class Line {
+        public int id, productId, unitPrice, qty, lineDiscount, refundedQty;
+        public String name, option, picture, campaignName;
 
         public int total() {
-            return unitPrice * qty;
+            return unitPrice * qty - lineDiscount;
         }
 
-        public Line copy() {
-            Line l = new Line();
-            l.itemId = itemId;
-            l.name = name;
-            l.emoji = emoji;
-            l.option = option;
-            l.unitPrice = unitPrice;
-            l.qty = qty;
-            return l;
-        }
-
-        JSONObject toJson() throws JSONException {
-            JSONObject j = new JSONObject();
-            j.put("itemId", itemId);
-            j.put("name", name);
-            j.put("emoji", emoji);
-            if (option != null) j.put("option", option);
-            j.put("unitPrice", unitPrice);
-            j.put("qty", qty);
-            return j;
-        }
-
-        static Line fromJson(JSONObject j) {
-            Line l = new Line();
-            l.itemId = j.optString("itemId", "");
-            l.name = j.optString("name", "");
-            l.emoji = j.optString("emoji", "");
-            String o = j.optString("option", "");
-            l.option = o.isEmpty() ? null : o;
-            l.unitPrice = j.optInt("unitPrice", 0);
-            l.qty = j.optInt("qty", 1);
-            return l;
+        public int refundable() {
+            return qty - refundedQty;
         }
     }
 
-    public String id = "";
-    public String number = "";
-    public String source = SRC_KIOSK;
-    public String orderType = "Eat In";
-    public String status = AWAITING_PAYMENT;
-    public String paymentMethod = "";
-    public String paymentRef = "";
+    public static final class Payment {
+        public String method, kind, ref, reason;
+        public int amount, tendered, change;
+        public long at;
+
+        public boolean isRefund() {
+            return "REFUND".equals(kind);
+        }
+    }
+
+    public int id;
+    public String number = "", source = "", orderType = "", status = "", staffName = "";
+    public String voucherCode = "", manualReason = "", cancelReason = "";
+    public long createdAt, paidAt, readyAt, collectedAt, cancelledAt;
     public boolean paid;
-    public long createdAt, paidAt, readyAt, collectedAt;
+    public int subtotal, campaignDiscount, voucherDiscount, manualDiscount, tax, total, refunded;
     public final List<Line> lines = new ArrayList<>();
+    public final List<Payment> payments = new ArrayList<>();
 
-    public int subtotal() {
-        int s = 0;
-        for (Line l : lines) s += l.total();
-        return s;
+    public static Order parse(JSONObject j) {
+        Order o = new Order();
+        o.id = j.optInt("id");
+        o.number = j.optString("number", "");
+        o.source = j.optString("source", "");
+        o.orderType = j.optString("orderType", "");
+        o.status = j.optString("status", "");
+        o.staffName = str(j, "staffName");
+        o.voucherCode = str(j, "voucherCode");
+        o.manualReason = str(j, "manualReason");
+        o.cancelReason = str(j, "cancelReason");
+        o.createdAt = j.optLong("createdAt");
+        o.paidAt = j.optLong("paidAt");
+        o.readyAt = j.optLong("readyAt");
+        o.collectedAt = j.optLong("collectedAt");
+        o.cancelledAt = j.optLong("cancelledAt");
+        o.paid = j.optBoolean("paid", false);
+        o.subtotal = j.optInt("subtotal");
+        o.campaignDiscount = j.optInt("campaignDiscount");
+        o.voucherDiscount = j.optInt("voucherDiscount");
+        o.manualDiscount = j.optInt("manualDiscount");
+        o.tax = j.optInt("tax");
+        o.total = j.optInt("total");
+        o.refunded = j.optInt("refunded");
+        JSONArray la = j.optJSONArray("lines");
+        for (int i = 0; la != null && i < la.length(); i++) {
+            JSONObject x = la.optJSONObject(i);
+            if (x == null) continue;
+            Line l = new Line();
+            l.id = x.optInt("id");
+            l.productId = x.optInt("productId");
+            l.name = x.optString("name", "");
+            l.option = str(x, "option");
+            l.picture = x.optString("picture", "");
+            l.campaignName = str(x, "campaignName");
+            l.unitPrice = x.optInt("unitPrice");
+            l.qty = x.optInt("qty", 1);
+            l.lineDiscount = x.optInt("lineDiscount");
+            l.refundedQty = x.optInt("refundedQty");
+            o.lines.add(l);
+        }
+        JSONArray pa = j.optJSONArray("payments");
+        for (int i = 0; pa != null && i < pa.length(); i++) {
+            JSONObject x = pa.optJSONObject(i);
+            if (x == null) continue;
+            Payment p = new Payment();
+            p.method = x.optString("method", "");
+            p.kind = x.optString("kind", "PAYMENT");
+            p.ref = str(x, "ref");
+            p.reason = str(x, "reason");
+            p.amount = x.optInt("amount");
+            p.tendered = x.optInt("tendered");
+            p.change = x.optInt("change");
+            p.at = x.optLong("at");
+            o.payments.add(p);
+        }
+        return o;
     }
 
-    public static int taxOf(int subtotal) {
-        return (int) Math.round(subtotal * TAX_RATE);
-    }
-
-    public int tax() {
-        return taxOf(subtotal());
-    }
-
-    public int total() {
-        return subtotal() + tax();
+    /** optString returns "null" for JSON null; this returns "" instead. */
+    static String str(JSONObject j, String key) {
+        return j.isNull(key) ? "" : j.optString(key, "");
     }
 
     public int itemCount() {
@@ -116,62 +117,26 @@ public class Order {
         return n;
     }
 
-    /** When the order reached the kitchen (paid time, or creation time as a fallback). */
     public long kitchenSince() {
         return paidAt > 0 ? paidAt : createdAt;
     }
 
-    public JSONObject toJson() {
-        try {
-            JSONObject j = new JSONObject();
-            j.put("id", id);
-            j.put("number", number);
-            j.put("source", source);
-            j.put("orderType", orderType);
-            j.put("status", status);
-            j.put("paymentMethod", paymentMethod);
-            j.put("paymentRef", paymentRef);
-            j.put("paid", paid);
-            j.put("createdAt", createdAt);
-            j.put("paidAt", paidAt);
-            j.put("readyAt", readyAt);
-            j.put("collectedAt", collectedAt);
-            JSONArray a = new JSONArray();
-            for (Line l : lines) a.put(l.toJson());
-            j.put("lines", a);
-            j.put("total", total());
-            return j;
-        } catch (JSONException e) {
-            throw new RuntimeException(e);
+    /** Payment methods with money still on them (payments minus refunds), for refunds. */
+    public List<String> refundableMethods() {
+        List<String> r = new ArrayList<>();
+        for (Payment p : payments) {
+            if (p.isRefund() || r.contains(p.method)) continue;
+            int net = 0;
+            for (Payment q : payments) if (q.method.equals(p.method)) net += q.isRefund() ? -q.amount : q.amount;
+            if (net > 0) r.add(p.method);
         }
+        return r;
     }
 
-    public static Order fromJson(JSONObject j) {
-        Order o = new Order();
-        o.id = j.optString("id", "");
-        o.number = j.optString("number", "");
-        o.source = j.optString("source", SRC_KIOSK);
-        o.orderType = j.optString("orderType", "Eat In");
-        o.status = j.optString("status", AWAITING_PAYMENT);
-        o.paymentMethod = j.optString("paymentMethod", "");
-        o.paymentRef = j.optString("paymentRef", "");
-        o.paid = j.optBoolean("paid", false);
-        o.createdAt = j.optLong("createdAt", 0);
-        o.paidAt = j.optLong("paidAt", 0);
-        o.readyAt = j.optLong("readyAt", 0);
-        o.collectedAt = j.optLong("collectedAt", 0);
-        JSONArray a = j.optJSONArray("lines");
-        if (a != null) {
-            for (int i = 0; i < a.length(); i++) {
-                JSONObject lj = a.optJSONObject(i);
-                if (lj != null) o.lines.add(Line.fromJson(lj));
-            }
-        }
-        return o;
-    }
-
-    public Order copy() {
-        return fromJson(toJson());
+    public String paidWith() {
+        List<String> m = new ArrayList<>();
+        for (Payment p : payments) if (!p.isRefund() && !m.contains(p.method)) m.add(p.method);
+        return m.isEmpty() ? "Not paid" : android.text.TextUtils.join(" + ", m);
     }
 
     public static String statusLabel(String s) {
@@ -189,9 +154,5 @@ public class Order {
             default:
                 return s;
         }
-    }
-
-    public static String sourceLabel(String s) {
-        return SRC_COUNTER.equals(s) ? "Counter" : "Kiosk";
     }
 }

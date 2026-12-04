@@ -7,7 +7,6 @@ import android.os.Looper;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
-import android.view.View;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -82,7 +81,7 @@ public class PaymentSim {
         panel.setGravity(Gravity.CENTER_HORIZONTAL);
         panel.setBackground(a.rounded(BaseActivity.WHITE, 24));
         panel.setPadding(a.dp(24), a.dp(20), a.dp(24), a.dp(24));
-        panel.addView(a.chip("PAYMENT SIMULATOR · NO REAL MONEY", BaseActivity.YELLOW, BaseActivity.INK, 11), a.wrap());
+        panel.addView(a.chip("Payment simulator: no real money moves", BaseActivity.SAND, BaseActivity.INK, 12), a.wrap());
         panel.addView(a.centered(title(), 22, BaseActivity.INK, true), a.top(BaseActivity.WRAP, 12));
         panel.addView(a.centered(BaseActivity.rp(amount), 36, BaseActivity.RED, true), a.wrap());
         body = a.vertical();
@@ -117,14 +116,12 @@ public class PaymentSim {
     // ---------------------------------------------------------------- card
     private void cardWait() {
         clear();
-        TextView e = big("💳", 72);
-        a.pulse(e);
         status("Present card on the reader", BaseActivity.INK);
         TextView cd = note("");
         note("Simulate what the customer does:");
-        button(a.solidButton("📶  Tap card (contactless)", BaseActivity.BLUE, BaseActivity.WHITE, 16), 10)
+        button(a.solidButton("Tap card (contactless)", BaseActivity.BLUE, BaseActivity.WHITE, 16), 10)
                 .setOnClickListener(v -> processing("Contactless payment…", null));
-        button(a.solidButton("💳  Insert card + PIN", BaseActivity.INK, BaseActivity.WHITE, 16), 10)
+        button(a.solidButton("Insert card and enter PIN", BaseActivity.INK, BaseActivity.WHITE, 16), 10)
                 .setOnClickListener(v -> pin());
         footer("Card declined by issuer");
         countdown(cd, 30, "Waiting for card… %ds", () -> declined("Card reader timed out"));
@@ -136,7 +133,7 @@ public class PaymentSim {
         final StringBuilder pin = new StringBuilder();
         final TextView dots = a.centered(dots(0), 30, BaseActivity.INK, true);
         body.addView(dots, a.top(BaseActivity.MATCH, 8));
-        String[] keys = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "OK"};
+        String[] keys = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "Delete", "0", "OK"};
         for (int r = 0; r < 4; r++) {
             LinearLayout row = a.horizontal();
             for (int c = 0; c < 3; c++) {
@@ -151,7 +148,7 @@ public class PaymentSim {
                         else a.toast("Enter 4 digits");
                         return;
                     }
-                    if (k.equals("⌫")) {
+                    if (k.equals("Delete")) {
                         if (pin.length() > 0) pin.deleteCharAt(pin.length() - 1);
                     } else if (pin.length() < 4) {
                         pin.append(k);
@@ -190,7 +187,7 @@ public class PaymentSim {
         note("DEMO QR: not a real payment code");
         status("Customer scans with any QRIS app", BaseActivity.INK);
         TextView cd = note("");
-        button(a.solidButton("✓  Simulate: customer paid", BaseActivity.GREEN, BaseActivity.WHITE, 16), 12)
+        button(a.solidButton("Simulate: customer paid", BaseActivity.GREEN, BaseActivity.WHITE, 16), 12)
                 .setOnClickListener(v -> processing("Confirming QRIS payment…", null));
         footer("Payment rejected by the customer's bank");
         countdown(cd, 60, "QR expires in %ds", () -> declined("QR code expired"));
@@ -199,7 +196,6 @@ public class PaymentSim {
     // ---------------------------------------------------------------- e-wallet push
     private void ewalletPhone() {
         clear();
-        big("👛", 56);
         status("Send a payment request to the customer's e-wallet", BaseActivity.INK);
         final EditText phone = new EditText(a);
         phone.setHint("Phone, e.g. 0812 3456 7890");
@@ -221,12 +217,10 @@ public class PaymentSim {
 
     private void ewalletWait(String phone) {
         clear();
-        TextView e = big("📲", 64);
-        a.pulse(e);
         status("Waiting for the customer to approve in their app", BaseActivity.INK);
         note("Request sent to ••••" + (phone.length() > 4 ? phone.substring(phone.length() - 4) : phone));
         TextView cd = note("");
-        button(a.solidButton("✓  Simulate: customer approves", BaseActivity.GREEN, BaseActivity.WHITE, 16), 12)
+        button(a.solidButton("Simulate: customer approves", BaseActivity.GREEN, BaseActivity.WHITE, 16), 12)
                 .setOnClickListener(v -> processing("Completing e-wallet payment…", null));
         footer("Customer rejected the request");
         countdown(cd, 45, "Request expires in %ds", () -> declined("Payment request expired"));
@@ -260,6 +254,7 @@ public class PaymentSim {
 
     private void declined(final String reason) {
         clear();
+        report(reason.contains("timed out") || reason.contains("expired") ? "TIMEOUT" : "DECLINED", reason);
         TextView c = a.centered("✕", 48, BaseActivity.WHITE, true);
         c.setBackground(a.oval(BaseActivity.RED));
         body.addView(c, new LinearLayout.LayoutParams(a.dp(96), a.dp(96)));
@@ -274,6 +269,7 @@ public class PaymentSim {
         if (finished) return;
         finished = true;
         h.removeCallbacksAndMessages(null);
+        if (!approved && message == null) report("CANCELLED", "Cancelled at the terminal");
         try {
             dialog.dismiss();
         } catch (RuntimeException ignored) {
@@ -285,12 +281,6 @@ public class PaymentSim {
     private void clear() {
         h.removeCallbacksAndMessages(null);
         body.removeAllViews();
-    }
-
-    private TextView big(String emoji, float sp) {
-        TextView t = a.centered(emoji, sp, BaseActivity.INK, false);
-        body.addView(t, a.wrap());
-        return t;
     }
 
     private TextView status(String s, int color) {
@@ -341,8 +331,17 @@ public class PaymentSim {
         tick.run();
     }
 
-    @SuppressWarnings("unused")
-    private static void gone(View v) {
-        v.setVisibility(View.GONE);
+    /** Tells the server about payments that did not go through, for the payments report. */
+    private void report(String outcome, String reason) {
+        final org.json.JSONObject b = new org.json.JSONObject();
+        try {
+            b.put("method", method);
+            b.put("amount", amount);
+            b.put("outcome", outcome);
+            b.put("reason", reason);
+        } catch (org.json.JSONException ignored) {
+            return;
+        }
+        App.get().sync().call(() -> Api.post("/api/payment-attempts", b), (r, error, code) -> { });
     }
 }

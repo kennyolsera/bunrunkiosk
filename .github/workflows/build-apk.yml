@@ -1,11 +1,34 @@
-name: Build APK
+name: Build
 
 on:
   push:
   workflow_dispatch:
 
 jobs:
-  build:
+  server:
+    name: Store server (tests + package)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Run server tests
+        working-directory: server
+        run: npm test
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bunrun-server
+          path: |
+            server/
+            !server/data/
+            !server/test/
+
+  apk:
+    name: Android app
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,5 +47,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: BunRunKiosk-debug-apk
+          name: BunRunStore-debug-apk
           path: app/build/outputs/apk/debug/*.apk

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Order status</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/board.css">
+  <script src="/board.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1 id="store">Order status</h1>
+    <p id="clock" aria-label="Current time"></p>
+  </header>
+  <main>
+    <section class="ready" aria-labelledby="ready-title">
+      <h2 id="ready-title">Ready to collect</h2>
+      <ol id="ready" class="numbers" aria-live="polite"></ol>
+    </section>
+    <section class="preparing" aria-labelledby="prep-title">
+      <h2 id="prep-title">Preparing</h2>
+      <ol id="preparing" class="numbers"></ol>
+    </section>
+  </main>
+  <footer id="note">Your number moves to "Ready to collect" when your food is waiting at the counter.</footer>
+</body>
+</html>

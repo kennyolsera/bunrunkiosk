@@ -3,13 +3,16 @@ package com.demo.kiosk;
 import android.app.Dialog;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.graphics.Paint;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.animation.AlphaAnimation;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -18,51 +21,82 @@ import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
-/** Customer self-order kiosk: welcome → menu → review → pay (card / QRIS / at counter) → order number. */
+/** Customer self-order kiosk: welcome → menu → review (server quote, voucher) → pay → order number. */
 public class KioskActivity extends BaseActivity {
 
     static final long IDLE_TIMEOUT_MS = 90_000L;
 
-    enum Screen { WELCOME, MENU, CART, PAYMENT, PROCESSING, DONE }
+    enum Screen { CONNECTING, WELCOME, MENU, CART, PAYMENT, PROCESSING, DONE }
 
     private FrameLayout root;
-    private final List<Order.Line> cart = new ArrayList<>();
-    private Screen current = Screen.WELCOME;
-    private String orderType = "Eat In";
-    private int selectedCategory = 0;
+    private TextView offlineBar;
+    private final Cart cart = new Cart();
+    private Screen current = Screen.CONNECTING;
+    private int selectedCategory = 0; // 0 = Popular
+    private Catalog shownCatalog;
+    private String quoteError;
+    private String checkoutId;
 
     // menu screen views
     private LinearLayout gridHost;
     private ScrollView itemScroll;
     private TextView catTitle, cartCountTv, cartTotalTv, reviewBtn;
     private final List<LinearLayout> catViews = new ArrayList<>();
+    private final List<Integer> catIds = new ArrayList<>();
 
     // cart screen views
-    private LinearLayout cartList;
-    private TextView subtotalTv, taxTv, totalTv, checkoutBtn;
+    private LinearLayout cartList, summaryBox;
+    private TextView checkoutBtn;
 
-    private final Runnable idleTimeout = new Runnable() {
-        @Override
-        public void run() {
-            if (current == Screen.MENU || current == Screen.CART || current == Screen.PAYMENT) {
-                cart.clear();
-                toast("Session timed out — starting over");
-                showWelcome();
-            }
+    private final Runnable idleTimeout = () -> {
+        if (current == Screen.MENU || current == Screen.CART || current == Screen.PAYMENT) {
+            cart.clear();
+            toast("Session timed out, starting over");
+            showWelcome();
         }
     };
+
+    private final Runnable quoteRunnable = this::fetchQuote;
 
     // ---------------------------------------------------------------- lifecycle
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         root = new FrameLayout(this);
-        root.setBackgroundColor(CREAM);
+        root.setBackgroundColor(PAPER);
         setContentView(root);
-        showWelcome();
+        offlineBar = centered("Ordering is paused while this kiosk reconnects to the store.", 16, WHITE, true);
+        offlineBar.setBackgroundColor(AMBER);
+        offlineBar.setPadding(dp(12), dp(12), dp(12), dp(12));
+        showConnecting();
+    }
+
+    @Override
+    protected void onSync() {
+        Catalog c = catalog();
+        offlineBar.setVisibility(sync().online() ? View.GONE : View.VISIBLE);
+        if (c == null) return;
+        if (current == Screen.CONNECTING) {
+            shownCatalog = c;
+            showWelcome();
+            return;
+        }
+        if (c != shownCatalog) {
+            shownCatalog = c;
+            if (current == Screen.MENU) {
+                renderCategories();
+                renderGrid();
+            } else if (current == Screen.CART) {
+                requestQuote();
+            }
+        }
     }
 
     @Override
@@ -97,7 +131,8 @@ public class KioskActivity extends BaseActivity {
     public void onBackPressed() {
         switch (current) {
             case WELCOME:
-                confirmExit();
+            case CONNECTING:
+                deviceMenu();
                 break;
             case MENU:
                 confirmStartOver();
@@ -121,8 +156,10 @@ public class KioskActivity extends BaseActivity {
         current = s;
         root.removeAllViews();
         root.addView(v, new FrameLayout.LayoutParams(MATCH, MATCH));
+        root.addView(offlineBar, new FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM));
+        offlineBar.setVisibility(sync().online() || s == Screen.CONNECTING ? View.GONE : View.VISIBLE);
         AlphaAnimation fade = new AlphaAnimation(0f, 1f);
-        fade.setDuration(220);
+        fade.setDuration(180);
         v.startAnimation(fade);
         resetIdle();
     }
@@ -130,6 +167,16 @@ public class KioskActivity extends BaseActivity {
     private void resetIdle() {
         handler.removeCallbacks(idleTimeout);
         handler.postDelayed(idleTimeout, IDLE_TIMEOUT_MS);
+    }
+
+    // ================================================================ 0. CONNECTING
+    private void showConnecting() {
+        LinearLayout col = message("Connecting to the store…", "This kiosk is loading the menu from the store server.", true);
+        col.getChildAt(0).setOnLongClickListener(v -> {
+            deviceMenu();
+            return true;
+        });
+        setScreen(Screen.CONNECTING, centeredScroll(col, 520, true));
     }
 
     // ================================================================ 1. WELCOME
@@ -140,36 +187,25 @@ public class KioskActivity extends BaseActivity {
 
         LinearLayout col = vertical();
         col.setGravity(Gravity.CENTER);
-        col.setPadding(dp(24), dp(32), dp(24), dp(32));
+        col.setPadding(dp(24), dp(40), dp(24), dp(40));
 
-        TextView demo = chip("DEMO APP", YELLOW, INK, 12);
-        demo.setOnLongClickListener(v -> {
-            confirmExit();
+        TextView brand = centered(storeName(), 60, WHITE, true);
+        brand.setOnLongClickListener(v -> {
+            deviceMenu();
             return true;
         });
-        col.addView(demo, wrap());
-
-        TextView logo = centered("🍔", 110, INK, false);
-        col.addView(logo, top(WRAP, 20));
-        pulse(logo);
-
-        col.addView(centered("Bun & Run", 54, WHITE, true), wrap());
-        TextView sub = tv("SELF-ORDER KIOSK", 18, YELLOW, true);
-        sub.setLetterSpacing(0.25f);
-        col.addView(sub, wrap());
-
-        col.addView(centered("Where will you eat today?", 24, WHITE, false), top(WRAP, 44));
+        col.addView(brand, wrap());
+        col.addView(centered("Order here and pay by card or QRIS", 20, YELLOW, true), top(WRAP, 4));
+        col.addView(centered("Where will you eat today?", 26, WHITE, false), top(WRAP, 56));
 
         LinearLayout choices = horizontal();
         choices.setGravity(Gravity.CENTER);
-        int cardW = Math.min(dp(230), (screenWidth() - dp(88)) / 2);
-        choices.addView(choiceCard("🍽️", "Eat In"), cardLp(cardW));
-        choices.addView(choiceCard("🛍️", "Take Away"), cardLp(cardW));
-        col.addView(choices, top(WRAP, 16));
+        int cardW = Math.min(dp(280), (screenWidth() - dp(88)) / 2);
+        choices.addView(choiceCard("Eat in", "We bring it to your table"), cardLp(cardW));
+        choices.addView(choiceCard("Take away", "Packed to go"), cardLp(cardW));
+        col.addView(choices, top(WRAP, 18));
 
-        col.addView(centered("Touch an option to start your order", 16, 0xDDFFFFFF, false), top(WRAP, 24));
-        col.addView(centered("Demo app for testing only. No real orders are placed and no payments are taken.",
-                12, 0xAAFFFFFF, false), top(WRAP, 36));
+        col.addView(centered("Demo app: no real orders are placed and no real payments are taken.", 13, 0xCCFFFFFF, false), top(WRAP, 48));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -178,18 +214,17 @@ public class KioskActivity extends BaseActivity {
         setScreen(Screen.WELCOME, scroll);
     }
 
-    private View choiceCard(String emoji, final String label) {
+    private View choiceCard(final String label, String sub) {
         LinearLayout c = vertical();
         c.setGravity(Gravity.CENTER);
-        c.setPadding(dp(16), dp(24), dp(16), dp(24));
-        c.setBackground(pressable(WHITE, 24));
-        c.setElevation(dp(6));
-        c.addView(centered(emoji, 60, INK, false), wrap());
-        c.addView(centered(label, 24, INK, true), wrap());
+        c.setPadding(dp(16), dp(36), dp(16), dp(36));
+        c.setBackground(pressable(WHITE, 12));
+        c.addView(centered(label, 30, INK, true), wrap());
+        c.addView(centered(sub, 16, MUTED, false), top(WRAP, 6));
         c.setOnClickListener(v -> {
-            orderType = label;
-            selectedCategory = 0;
             cart.clear();
+            cart.orderType = label.equals("Eat in") ? "Eat In" : "Take Away";
+            selectedCategory = 0;
             showMenu();
         });
         return c;
@@ -204,36 +239,25 @@ public class KioskActivity extends BaseActivity {
     // ================================================================ 2. MENU
     private void showMenu() {
         LinearLayout page = vertical();
-        page.setBackgroundColor(CREAM);
-        page.addView(topBar("Bun & Run", null, null), new LinearLayout.LayoutParams(MATCH, dp(64)));
+        page.setBackgroundColor(PAPER);
+        page.addView(topBar(storeName(), null, null), new LinearLayout.LayoutParams(MATCH, dp(64)));
+        Catalog c = catalog();
+        if (c != null && !c.banners.isEmpty()) {
+            TextView banner = tv(TextUtils.join("   ·   ", c.banners), 16, INK, true);
+            banner.setBackgroundColor(YELLOW);
+            banner.setPadding(dp(20), dp(10), dp(20), dp(10));
+            page.addView(banner, new LinearLayout.LayoutParams(MATCH, WRAP));
+        }
 
         LinearLayout body = horizontal();
-
         ScrollView catScroll = new ScrollView(this);
         catScroll.setBackgroundColor(SAND);
         catScroll.setVerticalScrollBarEnabled(false);
         LinearLayout cats = vertical();
         cats.setPadding(0, dp(8), 0, dp(8));
-        catViews.clear();
-        for (int i = 0; i < MenuData.CATS.length; i++) {
-            final int idx = i;
-            LinearLayout c = vertical();
-            c.setGravity(Gravity.CENTER);
-            c.setPadding(dp(4), dp(12), dp(4), dp(12));
-            c.addView(centered(MenuData.CAT_EMOJI[i], 28, INK, false), wrap());
-            c.addView(centered(MenuData.CATS[i], 13, INK, true), wrap());
-            c.setOnClickListener(v -> {
-                selectedCategory = idx;
-                refreshCategories();
-                renderGrid();
-            });
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(MATCH, WRAP);
-            p.setMargins(dp(6), dp(3), dp(6), dp(3));
-            cats.addView(c, p);
-            catViews.add(c);
-        }
         catScroll.addView(cats);
         body.addView(catScroll, new LinearLayout.LayoutParams(dp(catWidthDp()), MATCH));
+        catsHost = cats;
 
         itemScroll = new ScrollView(this);
         LinearLayout itemsCol = vertical();
@@ -250,29 +274,69 @@ public class KioskActivity extends BaseActivity {
         page.addView(bottomBar(), new LinearLayout.LayoutParams(MATCH, WRAP));
 
         setScreen(Screen.MENU, page);
-        refreshCategories();
+        renderCategories();
         renderGrid();
         updateCartBar();
     }
 
+    private LinearLayout catsHost;
+
     private int catWidthDp() {
-        return screenWidthDp() < 600 ? 92 : 120;
+        return screenWidthDp() < 600 ? 96 : 128;
     }
 
-    private void refreshCategories() {
+    private void renderCategories() {
+        Catalog c = catalog();
+        if (c == null || catsHost == null) return;
+        catsHost.removeAllViews();
+        catViews.clear();
+        catIds.clear();
+        catIds.add(0);
+        for (Catalog.Category cat : c.categories) catIds.add(cat.id);
+        if (!catIds.contains(selectedCategory)) selectedCategory = 0;
+        for (final int id : catIds) {
+            String name = id == 0 ? "Popular" : nameOf(c, id);
+            LinearLayout v = vertical();
+            v.setGravity(Gravity.CENTER);
+            v.setPadding(dp(4), dp(12), dp(4), dp(12));
+            String pic = c.categoryPicture(id);
+            if (!pic.isEmpty()) v.addView(centered(pic, 30, INK, false), wrap());
+            TextView label = centered(name, 14, INK, true);
+            v.addView(label, wrap());
+            v.setTag(label);
+            v.setOnClickListener(x -> {
+                selectedCategory = id;
+                styleCategories();
+                renderGrid();
+            });
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(MATCH, WRAP);
+            p.setMargins(dp(6), dp(3), dp(6), dp(3));
+            catsHost.addView(v, p);
+            catViews.add(v);
+        }
+        styleCategories();
+    }
+
+    private static String nameOf(Catalog c, int categoryId) {
+        for (Catalog.Category cat : c.categories) if (cat.id == categoryId) return cat.name;
+        return "";
+    }
+
+    private void styleCategories() {
         for (int i = 0; i < catViews.size(); i++) {
-            LinearLayout c = catViews.get(i);
-            boolean on = i == selectedCategory;
-            if (on) c.setBackground(rounded(WHITE, 14));
-            else c.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22000000), null, rounded(WHITE, 14)));
-            ((TextView) c.getChildAt(1)).setTextColor(on ? RED : INK);
+            LinearLayout v = catViews.get(i);
+            boolean on = catIds.get(i) == selectedCategory;
+            v.setBackground(on ? rounded(WHITE, 10) : new RippleDrawable(ColorStateList.valueOf(0x22000000), null, rounded(WHITE, 10)));
+            ((TextView) v.getTag()).setTextColor(on ? RED : INK);
         }
     }
 
     private void renderGrid() {
+        Catalog c = catalog();
+        if (c == null || gridHost == null) return;
         gridHost.removeAllViews();
-        catTitle.setText(MenuData.CAT_EMOJI[selectedCategory] + "  " + MenuData.CATS[selectedCategory]);
-        List<MenuData.Item> items = MenuData.itemsIn(selectedCategory);
+        catTitle.setText(selectedCategory == 0 ? "Popular" : nameOf(c, selectedCategory));
+        List<Catalog.Product> items = c.productsIn(selectedCategory);
         int cols = Math.max(2, Math.min(5, (int) ((screenWidthDp() - catWidthDp() - 20) / 170)));
         LinearLayout row = null;
         for (int i = 0; i < items.size(); i++) {
@@ -292,36 +356,33 @@ public class KioskActivity extends BaseActivity {
                 row.addView(new View(this), p);
             }
         }
+        if (items.isEmpty()) {
+            gridHost.addView(tv("Nothing in this category right now.", 18, MUTED, false), top(MATCH, 20));
+        }
         itemScroll.scrollTo(0, 0);
     }
 
-    private View itemCard(final MenuData.Item it) {
+    private View itemCard(final Catalog.Product p) {
         LinearLayout c = vertical();
         c.setGravity(Gravity.CENTER_HORIZONTAL);
-        c.setPadding(dp(10), dp(10), dp(10), dp(14));
-        c.setBackground(pressable(WHITE, 18));
-        c.setElevation(dp(2));
-
-        FrameLayout topBox = new FrameLayout(this);
-        topBox.addView(centered(it.emoji, 50, INK, false), new FrameLayout.LayoutParams(MATCH, dp(84)));
-        if (it.popular) {
-            topBox.addView(chip("POPULAR", YELLOW, INK, 10),
-                    new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP | Gravity.START));
-        }
-        c.addView(topBox, new LinearLayout.LayoutParams(MATCH, WRAP));
-
-        TextView n = centered(it.name, 16, INK, true);
+        c.setPadding(dp(10), dp(12), dp(10), dp(14));
+        c.setBackground(pressableBordered(WHITE, LINE, 12));
+        c.addView(centered(p.picture, 52, INK, false), new LinearLayout.LayoutParams(MATCH, dp(84)));
+        TextView n = centered(p.name, 17, INK, true);
         n.setMinLines(2);
         n.setMaxLines(2);
         n.setEllipsize(TextUtils.TruncateAt.END);
         c.addView(n, new LinearLayout.LayoutParams(MATCH, WRAP));
-        c.addView(tv(rp(it.price), 17, RED, true), top(WRAP, 4));
-
-        TextView add = chip("+  Add", RED, WHITE, 14);
-        add.setPadding(dp(18), dp(6), dp(18), dp(6));
-        c.addView(add, top(WRAP, 8));
-
-        c.setOnClickListener(v -> showItemDialog(it));
+        if (p.hasPromoPrice()) {
+            TextView was = tv(rp(p.price), 14, MUTED, false);
+            was.setPaintFlags(was.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
+            c.addView(was, top(WRAP, 4));
+            c.addView(tv(rp(p.promoPrice), 18, RED, true), wrap());
+        } else {
+            c.addView(tv(rp(p.price), 18, INK, true), top(WRAP, 4));
+        }
+        if (!p.promoLabel.isEmpty()) c.addView(chip(p.promoLabel, YELLOW, INK, 12), top(WRAP, 6));
+        c.setOnClickListener(v -> showItemDialog(p));
         return c;
     }
 
@@ -329,80 +390,79 @@ public class KioskActivity extends BaseActivity {
         LinearLayout b = horizontal();
         b.setGravity(Gravity.CENTER_VERTICAL);
         b.setBackgroundColor(WHITE);
-        b.setElevation(dp(10));
         b.setPadding(dp(20), dp(12), dp(16), dp(12));
-
         LinearLayout info = vertical();
-        cartCountTv = tv("", 14, MUTED, false);
+        cartCountTv = tv("", 15, MUTED, false);
         cartTotalTv = tv("", 22, INK, true);
         info.addView(cartCountTv);
         info.addView(cartTotalTv);
         b.addView(info, new LinearLayout.LayoutParams(0, WRAP, 1));
-
-        reviewBtn = solidButton("Review Order  ›", RED, WHITE, 18);
+        reviewBtn = solidButton("Review order", RED, WHITE, 18);
         reviewBtn.setOnClickListener(v -> {
             if (!cart.isEmpty()) showCart();
         });
         b.addView(reviewBtn, wrap());
-        return b;
+        LinearLayout wrapper = vertical();
+        wrapper.addView(divider(LINE), new LinearLayout.LayoutParams(MATCH, dp(1)));
+        wrapper.addView(b, new LinearLayout.LayoutParams(MATCH, WRAP));
+        return wrapper;
     }
 
     private void updateCartBar() {
         if (cartCountTv == null || current != Screen.MENU) return;
-        int n = cartQty();
-        cartCountTv.setText(n == 0 ? "Your order is empty" : "🛒  " + itemCount(n));
-        cartTotalTv.setText(rp(subtotal()));
+        int n = cart.count();
+        cartCountTv.setText(n == 0 ? "Your order is empty" : "Your order: " + itemCount(n));
+        cartTotalTv.setText(n == 0 ? "" : rp(cart.listSubtotal()));
         reviewBtn.setEnabled(n > 0);
         reviewBtn.setAlpha(n > 0 ? 1f : 0.4f);
     }
 
     // ---------------------------------------------------------------- item dialog
-    private void showItemDialog(final MenuData.Item it) {
-        final MenuData.Opt[] opts = MenuData.optionsFor(it.cat);
+    private void showItemDialog(final Catalog.Product p) {
+        final List<Catalog.Option> opts = catalog().options(p);
         final int[] sel = {0};
         final int[] qty = {1};
 
         LinearLayout c = vertical();
-        c.setBackground(rounded(WHITE, 24));
+        c.setBackground(rounded(WHITE, 16));
         c.setPadding(dp(24), dp(24), dp(24), dp(20));
 
         LinearLayout head = horizontal();
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.addView(tv(it.emoji, 60, INK, false), wrap());
+        head.addView(tv(p.picture, 56, INK, false), wrap());
         LinearLayout info = vertical();
         info.setPadding(dp(16), 0, 0, 0);
-        info.addView(tv(it.name, 22, INK, true));
-        info.addView(tv(it.desc, 14, MUTED, false));
-        info.addView(tv(rp(it.price), 18, RED, true));
+        info.addView(tv(p.name, 24, INK, true));
+        if (!p.description.isEmpty()) info.addView(tv(p.description, 15, MUTED, false));
+        info.addView(tv(rp(p.price) + (p.promoLabel.isEmpty() ? "" : "   " + p.promoLabel), 18, INK, true));
         head.addView(info, new LinearLayout.LayoutParams(0, WRAP, 1));
         c.addView(head);
 
-        final TextView addBtn = solidButton("", RED, WHITE, 17);
+        final TextView addBtn = solidButton("", RED, WHITE, 18);
         final Runnable refresh = () -> {
-            int unit = it.price + (opts.length > 0 ? opts[sel[0]].extra : 0);
-            addBtn.setText("Add to Order · " + rp(unit * qty[0]));
+            int unit = p.price + (opts.isEmpty() ? 0 : opts.get(sel[0]).extra);
+            addBtn.setText("Add to order: " + rp(unit * qty[0]));
         };
 
-        if (opts.length > 0) {
-            c.addView(tv(it.cat == 4 ? "Choose a size" : "Choose an option", 16, INK, true), top(WRAP, 20));
+        if (!opts.isEmpty()) {
+            c.addView(tv("Choose one", 16, INK, true), top(WRAP, 20));
             RadioGroup rg = new RadioGroup(this);
-            final int[] ids = new int[opts.length];
-            for (int i = 0; i < opts.length; i++) {
+            final int[] ids = new int[opts.size()];
+            for (int i = 0; i < opts.size(); i++) {
+                Catalog.Option o = opts.get(i);
                 RadioButton rb = new RadioButton(this);
                 ids[i] = View.generateViewId();
                 rb.setId(ids[i]);
-                rb.setText(opts[i].label + (opts[i].extra > 0 ? "   +" + rp(opts[i].extra) : ""));
-                rb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+                rb.setText(o.label + (o.extra > 0 ? "   +" + rp(o.extra) : ""));
+                rb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
                 rb.setTextColor(INK);
-                rb.setButtonTintList(ColorStateList.valueOf(RED));
-                rb.setPadding(dp(8), dp(10), dp(8), dp(10));
+                rb.setButtonTintList(ColorStateList.valueOf(INK));
+                rb.setPadding(dp(8), dp(12), dp(8), dp(12));
                 rg.addView(rb, new RadioGroup.LayoutParams(MATCH, WRAP));
             }
             rg.check(ids[0]);
             rg.setOnCheckedChangeListener((g, checkedId) -> {
-                for (int i = 0; i < ids.length; i++) {
-                    if (ids[i] == checkedId) sel[0] = i;
-                }
+                for (int i = 0; i < ids.length; i++) if (ids[i] == checkedId) sel[0] = i;
                 refresh.run();
             });
             c.addView(rg, new LinearLayout.LayoutParams(MATCH, WRAP));
@@ -410,10 +470,10 @@ public class KioskActivity extends BaseActivity {
 
         LinearLayout qRow = horizontal();
         qRow.setGravity(Gravity.CENTER_VERTICAL);
-        qRow.addView(tv("Quantity", 16, INK, true), new LinearLayout.LayoutParams(0, WRAP, 1));
-        final TextView qtyTv = centered("1", 22, INK, true);
-        TextView minus = roundButton("−", RED, WHITE);
-        TextView plus = roundButton("+", RED, WHITE);
+        qRow.addView(tv("How many?", 16, INK, true), new LinearLayout.LayoutParams(0, WRAP, 1));
+        final TextView qtyTv = centered("1", 24, INK, true);
+        TextView minus = roundButton("−", INK, WHITE);
+        TextView plus = roundButton("+", INK, WHITE);
         minus.setOnClickListener(v -> {
             if (qty[0] > 1) {
                 qty[0]--;
@@ -428,10 +488,10 @@ public class KioskActivity extends BaseActivity {
                 refresh.run();
             }
         });
-        qRow.addView(minus, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        qRow.addView(qtyTv, new LinearLayout.LayoutParams(dp(56), WRAP));
-        qRow.addView(plus, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        c.addView(qRow, top(MATCH, 16));
+        qRow.addView(minus, new LinearLayout.LayoutParams(dp(52), dp(52)));
+        qRow.addView(qtyTv, new LinearLayout.LayoutParams(dp(60), WRAP));
+        qRow.addView(plus, new LinearLayout.LayoutParams(dp(52), dp(52)));
+        c.addView(qRow, top(MATCH, 18));
 
         ScrollView sv = new ScrollView(this);
         sv.addView(c);
@@ -444,27 +504,15 @@ public class KioskActivity extends BaseActivity {
         cp.rightMargin = dp(12);
         btns.addView(cancel, cp);
         addBtn.setOnClickListener(v -> {
-            addToCart(it, opts.length > 0 ? opts[sel[0]] : null, qty[0]);
+            cart.add(p, opts.isEmpty() ? null : opts.get(sel[0]), qty[0]);
             d.dismiss();
             updateCartBar();
-            toast(qty[0] + " × " + it.name + " added");
+            toast(qty[0] + " × " + p.name + " added");
         });
         btns.addView(addBtn, new LinearLayout.LayoutParams(0, WRAP, 1));
         c.addView(btns, top(MATCH, 24));
         refresh.run();
-
-        showImmersive(d, Math.min(screenWidth() - dp(32), dp(520)));
-    }
-
-    private void addToCart(MenuData.Item it, MenuData.Opt opt, int qty) {
-        String optLabel = opt == null ? null : opt.label;
-        for (Order.Line l : cart) {
-            if (l.itemId.equals(it.id) && TextUtils.equals(l.option, optLabel)) {
-                l.qty += qty;
-                return;
-            }
-        }
-        cart.add(new Order.Line(it, opt, qty));
+        showImmersive(d, Math.min(screenWidth() - dp(32), dp(540)));
     }
 
     private void confirmStartOver() {
@@ -472,15 +520,15 @@ public class KioskActivity extends BaseActivity {
             showWelcome();
             return;
         }
-        ask("Start over?", "Your current order will be cleared.", "Start Over", this::showWelcome);
+        ask("Start over?", "Your current order will be cleared.", "Start over", this::showWelcome);
     }
 
-    // ================================================================ 3. CART
+    // ================================================================ 3. REVIEW (server-priced)
     private void showCart() {
         dismissDialog();
         LinearLayout page = vertical();
-        page.setBackgroundColor(CREAM);
-        page.addView(topBar("Your Order", "‹ Menu", this::showMenu), new LinearLayout.LayoutParams(MATCH, dp(64)));
+        page.setBackgroundColor(PAPER);
+        page.addView(topBar("Your order", "Back to menu", this::showMenu), new LinearLayout.LayoutParams(MATCH, dp(64)));
 
         ScrollView sc = new ScrollView(this);
         cartList = vertical();
@@ -490,72 +538,152 @@ public class KioskActivity extends BaseActivity {
 
         LinearLayout sum = vertical();
         sum.setBackgroundColor(WHITE);
-        sum.setElevation(dp(10));
         sum.setPadding(dp(20), dp(14), dp(20), dp(16));
-        subtotalTv = tv("", 16, INK, false);
-        taxTv = tv("", 16, INK, false);
-        totalTv = tv("", 22, INK, true);
-        sum.addView(summaryRow("Subtotal", subtotalTv, false));
-        sum.addView(summaryRow("Tax (PB1 10%)", taxTv, false));
-        sum.addView(summaryRow("Total", totalTv, true));
-
+        summaryBox = vertical();
+        sum.addView(summaryBox, new LinearLayout.LayoutParams(MATCH, WRAP));
         LinearLayout btns = horizontal();
-        TextView more = outlineButton("+ Add More", RED, 16);
+        TextView more = outlineButton("Add more", INK, 16);
         more.setOnClickListener(v -> showMenu());
         LinearLayout.LayoutParams mp = wrap();
         mp.rightMargin = dp(12);
         btns.addView(more, mp);
         checkoutBtn = solidButton("", RED, WHITE, 18);
-        checkoutBtn.setOnClickListener(v -> showPayment());
+        checkoutBtn.setOnClickListener(v -> {
+            if (canCheckout()) showPayment();
+        });
         btns.addView(checkoutBtn, new LinearLayout.LayoutParams(0, WRAP, 1));
         sum.addView(btns, top(MATCH, 12));
+        page.addView(divider(LINE), new LinearLayout.LayoutParams(MATCH, dp(1)));
         page.addView(sum, new LinearLayout.LayoutParams(MATCH, WRAP));
 
         setScreen(Screen.CART, page);
         renderCartLines();
         updateSummary();
+        requestQuote();
+    }
+
+    private void requestQuote() {
+        handler.removeCallbacks(quoteRunnable);
+        if (cart.isEmpty()) return;
+        handler.postDelayed(quoteRunnable, 250);
+    }
+
+    private void fetchQuote() {
+        final int rev = cart.revision;
+        final JSONObject body = cart.toJson();
+        call(() -> Api.post("/api/quote", body), (r, error, code) -> {
+            if (rev != cart.revision) return;
+            if (error != null) {
+                quoteError = error;
+            } else {
+                quoteError = null;
+                cart.quote = Cart.Quote.parse(r);
+                cart.quotedRevision = rev;
+            }
+            if (current == Screen.CART) {
+                renderCartLines();
+                updateSummary();
+            }
+        });
+    }
+
+    private boolean canCheckout() {
+        return cart.quoteFresh() && sync().online()
+                && (cart.voucherCode.isEmpty() || cart.quote.voucherApplied);
     }
 
     private void renderCartLines() {
         cartList.removeAllViews();
-        cartList.addView(tv(typeEmoji(orderType) + "  " + orderType + "  ·  " + itemCount(cartQty()), 16, MUTED, true),
+        cartList.addView(tv((cart.orderType.equals("Eat In") ? "Eat in" : "Take away") + "  ·  " + itemCount(cart.count()), 16, MUTED, true),
                 bottom(MATCH, 10));
-        for (final Order.Line l : cart) {
+        boolean fresh = cart.quoteFresh();
+        for (final Cart.Line l : new ArrayList<>(cart.lines)) {
             LinearLayout row = horizontal();
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setBackground(rounded(WHITE, 16));
+            row.setBackground(bordered(WHITE, LINE, 12));
             row.setPadding(dp(14), dp(12), dp(10), dp(12));
-
-            row.addView(tv(l.emoji, 36, INK, false), wrap());
+            row.addView(tv(l.picture, 34, INK, false), wrap());
 
             LinearLayout info = vertical();
             info.setPadding(dp(12), 0, dp(8), 0);
-            info.addView(tv(l.name, 17, INK, true));
-            if (l.option != null) info.addView(tv(l.option, 14, MUTED, false));
-            info.addView(tv(rp(l.unitPrice) + " each", 13, MUTED, false));
-            info.addView(tv(rp(l.total()), 17, RED, true));
+            info.addView(tv(l.name, 18, INK, true));
+            if (!l.optionLabel.isEmpty()) info.addView(tv(l.optionLabel, 14, MUTED, false));
+            info.addView(tv(rp(l.listUnitPrice * l.qty), 17, INK, true));
+            Cart.QLine q = fresh ? cart.quote.find(l) : null;
+            if (q != null && q.lineDiscount > 0) {
+                info.addView(tv(q.campaignName + ": −" + rp(q.lineDiscount), 15, GREEN, true));
+            }
             row.addView(info, new LinearLayout.LayoutParams(0, WRAP, 1));
 
-            TextView minus = roundButton("−", RED, WHITE);
-            TextView plus = roundButton("+", RED, WHITE);
-            minus.setOnClickListener(v -> changeQty(l, -1));
-            plus.setOnClickListener(v -> changeQty(l, 1));
-            row.addView(minus, new LinearLayout.LayoutParams(dp(40), dp(40)));
-            row.addView(centered(String.valueOf(l.qty), 18, INK, true), new LinearLayout.LayoutParams(dp(40), WRAP));
-            row.addView(plus, new LinearLayout.LayoutParams(dp(40), dp(40)));
-
-            TextView rm = tv("✕", 20, MUTED, false);
-            rm.setPadding(dp(14), dp(6), dp(6), dp(6));
-            rm.setOnClickListener(v -> changeQty(l, -l.qty));
+            TextView minus = roundButton("−", INK, WHITE);
+            TextView plus = roundButton("+", INK, WHITE);
+            minus.setOnClickListener(v -> changeQty(l, l.qty - 1));
+            plus.setOnClickListener(v -> changeQty(l, l.qty + 1));
+            row.addView(minus, new LinearLayout.LayoutParams(dp(44), dp(44)));
+            row.addView(centered(String.valueOf(l.qty), 19, INK, true), new LinearLayout.LayoutParams(dp(44), WRAP));
+            row.addView(plus, new LinearLayout.LayoutParams(dp(44), dp(44)));
+            TextView rm = tv("Remove", 15, MUTED, false);
+            rm.setPadding(dp(14), dp(10), dp(6), dp(10));
+            rm.setOnClickListener(v -> changeQty(l, 0));
             row.addView(rm, wrap());
-
             cartList.addView(row, bottom(MATCH, 10));
         }
+        cartList.addView(voucherBox(), top(MATCH, 6));
     }
 
-    private void changeQty(Order.Line l, int delta) {
-        l.qty += delta;
-        if (l.qty <= 0) cart.remove(l);
+    private View voucherBox() {
+        LinearLayout box = vertical();
+        box.setBackground(bordered(WHITE, LINE, 12));
+        box.setPadding(dp(16), dp(12), dp(16), dp(12));
+        if (cart.voucherCode.isEmpty()) {
+            box.addView(tv("Have a voucher code?", 16, INK, true));
+            LinearLayout row = horizontal();
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            final EditText code = new EditText(this);
+            code.setHint("Voucher code");
+            code.setSingleLine(true);
+            code.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+            code.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+            row.addView(code, new LinearLayout.LayoutParams(0, WRAP, 1));
+            TextView apply = outlineButton("Apply", INK, 16);
+            apply.setOnClickListener(v -> {
+                String c = code.getText().toString().trim().toUpperCase(Locale.US);
+                if (c.isEmpty()) return;
+                cart.voucherCode = c;
+                cart.changed();
+                renderCartLines();
+                updateSummary();
+                requestQuote();
+            });
+            LinearLayout.LayoutParams ap = wrap();
+            ap.leftMargin = dp(10);
+            row.addView(apply, ap);
+            box.addView(row, top(MATCH, 6));
+        } else {
+            LinearLayout row = horizontal();
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout info = vertical();
+            info.addView(tv("Voucher " + cart.voucherCode, 16, INK, true));
+            String msg = !cart.quoteFresh() ? "Checking…" : cart.quote.voucherMessage;
+            boolean ok = cart.quoteFresh() && cart.quote.voucherApplied;
+            info.addView(tv(msg, 15, ok ? GREEN : cart.quoteFresh() ? RED : MUTED, ok));
+            row.addView(info, new LinearLayout.LayoutParams(0, WRAP, 1));
+            TextView remove = outlineButton("Remove", INK, 15);
+            remove.setOnClickListener(v -> {
+                cart.voucherCode = "";
+                cart.changed();
+                renderCartLines();
+                updateSummary();
+                requestQuote();
+            });
+            row.addView(remove, wrap());
+            box.addView(row);
+        }
+        return box;
+    }
+
+    private void changeQty(Cart.Line l, int qty) {
+        cart.setQty(l, qty);
         if (cart.isEmpty()) {
             toast("Your order is empty");
             showMenu();
@@ -563,73 +691,87 @@ public class KioskActivity extends BaseActivity {
         }
         renderCartLines();
         updateSummary();
+        requestQuote();
     }
 
     private void updateSummary() {
-        subtotalTv.setText(rp(subtotal()));
-        taxTv.setText(rp(Order.taxOf(subtotal())));
-        totalTv.setText(rp(total()));
-        checkoutBtn.setText("Checkout · " + rp(total()));
+        summaryBox.removeAllViews();
+        if (!cart.quoteFresh()) {
+            String why = quoteError != null ? quoteError
+                    : cart.quote != null && cart.quotedRevision == cart.revision && !cart.quote.errors.isEmpty()
+                    ? TextUtils.join(" ", cart.quote.errors) : "Updating prices…";
+            summaryBox.addView(tv(why, 16, quoteError != null ? RED : MUTED, false));
+            checkoutBtn.setText("Checkout");
+            checkoutBtn.setAlpha(0.4f);
+            return;
+        }
+        Cart.Quote q = cart.quote;
+        summaryBox.addView(summaryRow("Items", rp(q.subtotal), false, INK));
+        if (q.campaignDiscount > 0) summaryBox.addView(summaryRow("Promotions", "−" + rp(q.campaignDiscount), false, GREEN));
+        if (q.voucherDiscount > 0) summaryBox.addView(summaryRow("Voucher " + cart.voucherCode, "−" + rp(q.voucherDiscount), false, GREEN));
+        summaryBox.addView(summaryRow("Tax (" + q.taxPct + "%)", rp(q.tax), false, INK));
+        summaryBox.addView(summaryRow("Total", rp(q.total), true, INK));
+        boolean ok = canCheckout();
+        checkoutBtn.setText(ok ? "Checkout: " + rp(q.total) : !sync().online() ? "Waiting for connection" : "Remove the voucher to continue");
+        checkoutBtn.setAlpha(ok ? 1f : 0.4f);
     }
 
-    private View summaryRow(String label, TextView value, boolean bold) {
+    private View summaryRow(String label, String value, boolean bold, int valueColor) {
         LinearLayout r = horizontal();
         r.setGravity(Gravity.CENTER_VERTICAL);
         r.setPadding(0, dp(3), 0, dp(3));
-        r.addView(tv(label, bold ? 20 : 16, bold ? INK : MUTED, bold), new LinearLayout.LayoutParams(0, WRAP, 1));
-        r.addView(value, wrap());
+        r.addView(tv(label, bold ? 22 : 16, bold ? INK : MUTED, bold), new LinearLayout.LayoutParams(0, WRAP, 1));
+        r.addView(tv(value, bold ? 22 : 16, valueColor, bold), wrap());
         return r;
     }
 
     // ================================================================ 4. PAYMENT
     private void showPayment() {
         dismissDialog();
+        if (!cart.quoteFresh()) {
+            showCart();
+            return;
+        }
+        checkoutId = newRequestId();
         LinearLayout page = vertical();
-        page.setBackgroundColor(CREAM);
-        page.addView(topBar("Payment", "‹ Order", this::showCart), new LinearLayout.LayoutParams(MATCH, dp(64)));
+        page.setBackgroundColor(PAPER);
+        page.addView(topBar("Payment", "Back", this::showCart), new LinearLayout.LayoutParams(MATCH, dp(64)));
 
         LinearLayout col = vertical();
         col.setGravity(Gravity.CENTER_HORIZONTAL);
         col.addView(tv("Total to pay", 18, MUTED, false), wrap());
-        col.addView(tv(rp(total()), 44, INK, true), wrap());
-        col.addView(tv(typeEmoji(orderType) + "  " + orderType + "  ·  " + itemCount(cartQty()), 15, MUTED, false), wrap());
+        col.addView(tv(rp(cart.quote.total), 46, INK, true), wrap());
         col.addView(tv("How would you like to pay?", 22, INK, true), top(WRAP, 28));
-
-        col.addView(payOption("💳", "Debit / Credit Card", "Tap, or insert and enter your PIN",
-                () -> payCashless(PaymentSim.CARD)), top(MATCH, 14));
-        col.addView(payOption("📱", "QRIS", "Scan with any e-wallet or mobile banking app",
-                () -> payCashless(PaymentSim.QRIS)), top(MATCH, 12));
-        col.addView(payOption("💵", "Pay at Counter", "Pay with cash or card at the front counter",
-                () -> submitOrder(false, "", "")), top(MATCH, 12));
-
-        col.addView(centered("Demo mode: payments are simulated.", 13, MUTED, false), top(MATCH, 20));
+        col.addView(payOption("Debit or credit card", "Tap, or insert and enter your PIN", () -> payCashless(PaymentSim.CARD)), top(MATCH, 14));
+        col.addView(payOption("QRIS", "Scan with any e-wallet or banking app", () -> payCashless(PaymentSim.QRIS)), top(MATCH, 12));
+        col.addView(payOption("Pay at the counter", "Cash or card at the front counter", () -> submitOrder(false, null, null)), top(MATCH, 12));
+        col.addView(centered("Demo mode: payments are simulated.", 14, MUTED, false), top(MATCH, 20));
 
         page.addView(centeredScroll(col, 600, false), new LinearLayout.LayoutParams(MATCH, 0, 1));
         setScreen(Screen.PAYMENT, page);
     }
 
-    private View payOption(String emoji, String title, String sub, final Runnable action) {
+    private View payOption(String title, String sub, final Runnable action) {
         LinearLayout row = horizontal();
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setBackground(pressable(WHITE, 18));
-        row.setElevation(dp(2));
-        row.setPadding(dp(20), dp(18), dp(20), dp(18));
-        row.addView(tv(emoji, 38, INK, false), wrap());
+        row.setBackground(pressableBordered(WHITE, LINE, 12));
+        row.setPadding(dp(22), dp(20), dp(22), dp(20));
         LinearLayout info = vertical();
-        info.setPadding(dp(16), 0, dp(8), 0);
-        info.addView(tv(title, 20, INK, true));
-        info.addView(tv(sub, 14, MUTED, false));
+        info.addView(tv(title, 21, INK, true));
+        info.addView(tv(sub, 15, MUTED, false));
         row.addView(info, new LinearLayout.LayoutParams(0, WRAP, 1));
-        row.addView(tv("›", 32, RED, true), wrap());
-        row.setOnClickListener(v -> action.run());
+        row.addView(tv("›", 34, INK, true), wrap());
+        row.setOnClickListener(v -> {
+            if (sync().online()) action.run();
+            else toast("Waiting for the connection to the store");
+        });
         return row;
     }
 
     private void payCashless(String method) {
-        // PROCESSING stops the idle timer while the simulator is open.
-        current = Screen.PROCESSING;
+        current = Screen.PROCESSING; // stops the idle reset while the terminal is open
         handler.removeCallbacks(idleTimeout);
-        PaymentSim.start(this, method, total(), (ok, m, ref, msg) -> {
+        PaymentSim.start(this, method, cart.quote.total, (ok, m, ref, msg) -> {
             if (ok) {
                 submitOrder(true, m, ref);
             } else {
@@ -641,55 +783,72 @@ public class KioskActivity extends BaseActivity {
     }
 
     private void submitOrder(final boolean paid, final String method, final String ref) {
-        Order o = new Order();
-        o.source = Order.SRC_KIOSK;
-        o.orderType = orderType;
-        o.paid = paid;
-        o.paymentMethod = paid ? method : "";
-        o.paymentRef = paid ? ref : "";
-        for (Order.Line l : cart) o.lines.add(l.copy());
-
-        showMessage("⏳", "Sending your order…", null, true);
-        store().create(o, (r, err) -> {
-            if (r != null) {
-                cart.clear();
-                showDone(r);
+        final JSONObject body = cart.toJson();
+        try {
+            body.put("requestId", checkoutId);
+            if (paid) {
+                JSONObject p = new JSONObject();
+                p.put("method", method);
+                p.put("amount", cart.quote.total);
+                p.put("ref", ref);
+                body.put("payments", new JSONArray().put(p));
             } else {
-                showSendError(paid, method, ref, err);
+                body.put("payLater", true);
             }
+        } catch (Exception ignored) {
+        }
+        showMessageScreen("Sending your order…", null, true);
+        call(() -> Api.post("/api/orders", body), (r, error, code) -> {
+            if (error == null) {
+                Order o = Order.parse(r);
+                cart.clear();
+                showDone(o);
+                return;
+            }
+            showSendError(paid, method, ref, error, code);
         });
     }
 
-    private void showSendError(final boolean paid, final String method, final String ref, String err) {
-        LinearLayout col = message("⚠️", "We couldn't send your order",
-                (paid ? "Your payment was approved (ref " + ref + "). Please don't pay again. Tap Retry, or ask a staff member.\n\n"
-                        : "") + err, false);
-        TextView retry = solidButton("Retry", RED, WHITE, 18);
-        retry.setOnClickListener(v -> submitOrder(paid, method, ref));
-        col.addView(retry, top(MATCH, 24));
-        if (!paid) {
-            TextView back = outlineButton("Back", INK, 16);
-            back.setOnClickListener(v -> showPayment());
-            col.addView(back, top(MATCH, 12));
+    private void showSendError(final boolean paid, final String method, final String ref, String error, String code) {
+        boolean priceChanged = "AMOUNT_MISMATCH".equals(code) || "VOUCHER_INVALID".equals(code);
+        String detail;
+        if (paid && priceChanged) {
+            detail = "Prices changed while you were paying, so the order was not sent. Your payment (reference " + ref
+                    + ") was approved: please show this screen at the counter and staff will sort it out.";
+        } else if (paid) {
+            detail = "Your payment was approved (reference " + ref + "). Please don't pay again. Tap Try again, or ask a staff member.\n\n" + error;
+        } else {
+            detail = error;
         }
-        setScreen(Screen.PROCESSING, centeredScroll(col, 520, true));
+        LinearLayout col = message("We couldn't send your order", detail, false);
+        if (!priceChanged) {
+            TextView retry = solidButton("Try again", RED, WHITE, 18);
+            retry.setOnClickListener(v -> submitOrder(paid, method, ref));
+            col.addView(retry, top(MATCH, 24));
+        }
+        TextView back = outlineButton(paid ? "Start over" : "Back to my order", INK, 16);
+        back.setOnClickListener(v -> {
+            if (paid) showWelcome();
+            else showCart();
+        });
+        col.addView(back, top(MATCH, 12));
+        setScreen(Screen.PROCESSING, centeredScroll(col, 560, true));
     }
 
-    private void showMessage(String emoji, String title, String sub, boolean spinner) {
-        setScreen(Screen.PROCESSING, centeredScroll(message(emoji, title, sub, spinner), 520, true));
+    private void showMessageScreen(String title, String sub, boolean spinner) {
+        setScreen(Screen.PROCESSING, centeredScroll(message(title, sub, spinner), 520, true));
     }
 
-    private LinearLayout message(String emoji, String title, String sub, boolean spinner) {
+    private LinearLayout message(String title, String sub, boolean spinner) {
         LinearLayout col = vertical();
         col.setGravity(Gravity.CENTER_HORIZONTAL);
-        col.addView(centered(emoji, 72, INK, false), wrap());
-        col.addView(centered(title, 26, INK, true), top(MATCH, 8));
-        if (sub != null) col.addView(centered(sub, 16, MUTED, false), top(MATCH, 8));
+        col.addView(centered(title, 28, INK, true), new LinearLayout.LayoutParams(MATCH, WRAP));
+        if (sub != null) col.addView(centered(sub, 17, MUTED, false), top(MATCH, 10));
         if (spinner) {
             ProgressBar pb = new ProgressBar(this);
-            pb.setIndeterminateTintList(ColorStateList.valueOf(RED));
+            pb.setIndeterminateTintList(ColorStateList.valueOf(INK));
             LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(dp(56), dp(56));
-            pp.topMargin = dp(20);
+            pp.topMargin = dp(24);
             col.addView(pb, pp);
         }
         return col;
@@ -701,56 +860,46 @@ public class KioskActivity extends BaseActivity {
         LinearLayout col = vertical();
         col.setGravity(Gravity.CENTER_HORIZONTAL);
 
-        TextView check = centered(r.paid ? "✓" : "!", 56, WHITE, true);
-        check.setBackground(oval(r.paid ? GREEN : YELLOW));
-        col.addView(check, new LinearLayout.LayoutParams(dp(110), dp(110)));
+        col.addView(tv(r.paid ? "Thank you, your order is in" : "Your order is saved", 30, INK, true), wrap());
+        col.addView(centered(r.paid ? "Paid by " + r.paidWith() : "Please pay at the counter and show this number.",
+                18, r.paid ? GREEN : AMBER, true), top(MATCH, 6));
 
-        col.addView(tv("Thank you!", 34, INK, true), top(WRAP, 14));
-        col.addView(centered(r.paid ? "Payment approved · " + r.paymentMethod
-                        : "Please pay at the counter. Show them your order number.",
-                17, r.paid ? GREEN : RED_DARK, true), top(MATCH, 4));
-
-        col.addView(tv("Your order number", 18, MUTED, false), top(WRAP, 24));
-        TextView num = centered(r.number, 72, INK, true);
-        num.setBackground(rounded(YELLOW, 20));
-        num.setPadding(dp(36), dp(2), dp(36), dp(2));
+        col.addView(tv("Your order number", 18, MUTED, false), top(WRAP, 28));
+        TextView num = centered(r.number, 80, INK, true);
+        num.setBackground(rounded(YELLOW, 16));
+        num.setPadding(dp(40), dp(2), dp(40), dp(2));
         col.addView(num, top(WRAP, 6));
 
         col.addView(centered(r.paid
-                        ? "📺  Watch the Order Ready screen. Your number turns green when your food is ready."
-                        : "💵  Your order goes to the kitchen as soon as you've paid.",
-                16, INK, false), top(MATCH, 16));
+                        ? "Watch the order screen: your number appears under “Ready to collect” when your food is waiting at the counter."
+                        : "The kitchen starts your order as soon as you have paid.",
+                17, INK, false), top(MATCH, 18));
 
         LinearLayout rc = vertical();
-        rc.setBackground(rounded(WHITE, 16));
+        rc.setBackground(bordered(WHITE, LINE, 12));
         rc.setPadding(dp(20), dp(16), dp(20), dp(16));
-        TextView rh = centered("RECEIPT · DEMO", 14, MUTED, true);
-        rh.setLetterSpacing(0.15f);
-        rc.addView(rh, new LinearLayout.LayoutParams(MATCH, WRAP));
-        rc.addView(centered("Bun & Run Kiosk  ·  " + timeOf(r.createdAt), 13, MUTED, false),
-                new LinearLayout.LayoutParams(MATCH, WRAP));
+        rc.addView(centered("Receipt (demo)", 15, MUTED, true), new LinearLayout.LayoutParams(MATCH, WRAP));
+        rc.addView(centered(storeName() + "  ·  " + timeOf(r.createdAt), 13, MUTED, false), new LinearLayout.LayoutParams(MATCH, WRAP));
         rc.addView(divider(LINE), dividerLp());
         for (Order.Line l : r.lines) {
-            rc.addView(receiptRow(l.qty + " × " + l.name + (l.option != null ? "\n     " + l.option : ""),
-                    rp(l.total()), false));
+            rc.addView(receiptRow(l.qty + " × " + l.name + (l.option.isEmpty() ? "" : "\n     " + l.option), rp(l.unitPrice * l.qty), false));
+            if (l.lineDiscount > 0) rc.addView(receiptRow("     " + l.campaignName, "−" + rp(l.lineDiscount), false));
         }
         rc.addView(divider(LINE), dividerLp());
-        rc.addView(receiptRow("Subtotal", rp(r.subtotal()), false));
-        rc.addView(receiptRow("Tax (PB1 10%)", rp(r.tax()), false));
-        rc.addView(receiptRow("Total", rp(r.total()), true));
-        rc.addView(receiptRow("Payment", r.paid ? r.paymentMethod + "\n" + r.paymentRef : "Pay at counter (unpaid)", false));
-        rc.addView(receiptRow("Order type", r.orderType, false));
+        if (r.voucherDiscount > 0) rc.addView(receiptRow("Voucher " + r.voucherCode, "−" + rp(r.voucherDiscount), false));
+        rc.addView(receiptRow("Tax", rp(r.tax), false));
+        rc.addView(receiptRow("Total", rp(r.total), true));
+        rc.addView(receiptRow(r.orderType.equals("Eat In") ? "Eat in" : "Take away", "", false));
         col.addView(rc, top(MATCH, 24));
 
-        TextView again = solidButton("Start New Order", RED, WHITE, 18);
+        TextView again = solidButton("Start a new order", RED, WHITE, 18);
         again.setOnClickListener(v -> showWelcome());
         col.addView(again, top(MATCH, 20));
-
         TextView countdown = tv("", 14, MUTED, false);
         col.addView(countdown, top(WRAP, 10));
 
-        setScreen(Screen.DONE, centeredScroll(col, 520, true));
-        startCountdown(countdown, 30, "Returning to the start screen in %ds", this::showWelcome);
+        setScreen(Screen.DONE, centeredScroll(col, 540, true));
+        startCountdown(countdown, 30, "Back to the start screen in %ds", this::showWelcome);
     }
 
     private View receiptRow(String label, String value, boolean bold) {
@@ -779,14 +928,16 @@ public class KioskActivity extends BaseActivity {
         TextView t = tv(title, 22, WHITE, true);
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setOnLongClickListener(v -> {
+            deviceMenu();
+            return true;
+        });
         bar.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1));
-
-        TextView type = chip(typeEmoji(orderType) + " " + orderType, YELLOW, INK, 14);
+        TextView type = chip(cart.orderType.equals("Eat In") ? "Eat in" : "Take away", WHITE, INK, 14);
         LinearLayout.LayoutParams tp = wrap();
         tp.rightMargin = dp(10);
         bar.addView(type, tp);
-
-        TextView over = outlineButton("Start Over", WHITE, 15);
+        TextView over = outlineButton("Start over", WHITE, 15);
         over.setOnClickListener(v -> confirmStartOver());
         bar.addView(over, wrap());
         return bar;
@@ -795,7 +946,7 @@ public class KioskActivity extends BaseActivity {
     private ScrollView centeredScroll(LinearLayout col, int maxWidthDp, boolean centerVertically) {
         ScrollView sc = new ScrollView(this);
         sc.setFillViewport(true);
-        sc.setBackgroundColor(CREAM);
+        sc.setBackgroundColor(PAPER);
         LinearLayout outer = vertical();
         outer.setGravity(centerVertically ? Gravity.CENTER : Gravity.CENTER_HORIZONTAL);
         outer.setPadding(dp(16), dp(28), dp(16), dp(28));
@@ -814,27 +965,11 @@ public class KioskActivity extends BaseActivity {
                     onDone.run();
                     return;
                 }
-                label.setText(String.format(java.util.Locale.US, fmt, left[0]));
+                label.setText(String.format(Locale.US, fmt, left[0]));
                 left[0]--;
                 handler.postDelayed(this, 1000);
             }
         };
         tick.run();
-    }
-
-    private int cartQty() {
-        int n = 0;
-        for (Order.Line l : cart) n += l.qty;
-        return n;
-    }
-
-    private int subtotal() {
-        int s = 0;
-        for (Order.Line l : cart) s += l.total();
-        return s;
-    }
-
-    private int total() {
-        return subtotal() + Order.taxOf(subtotal());
     }
 }

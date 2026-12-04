@@ -1,0 +1,65 @@
+/* Wall screen read from a distance: dark background, very large tabular numbers. See DESIGN.md. */
+:root {
+  --bg: #14171c;
+  --panel: #1f242c;
+  --text: #e8eaed;
+  --muted: #9aa0a6;
+  --ready: #2e7d32;
+  --ready-bg: #17251a;
+  --brand: #c62828;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-variant-numeric: tabular-nums;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+}
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 18px 32px;
+  background: var(--brand);
+  color: #fff;
+}
+header h1 { margin: 0; font-size: 34px; }
+header p { margin: 0; font-size: 34px; font-weight: 700; }
+main { display: grid; grid-template-columns: 1.4fr 1fr; min-height: 0; }
+section { padding: 28px 32px; overflow: hidden; }
+.ready { background: var(--ready-bg); }
+h2 { margin: 0 0 20px; font-size: 36px; }
+.ready h2 { color: #81c784; }
+.preparing h2 { color: var(--muted); }
+.numbers {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+.numbers li {
+  min-width: 3.2em;
+  text-align: center;
+  font-weight: 800;
+  border-radius: 10px;
+  padding: 10px 18px;
+  background: var(--panel);
+  font-size: 48px;
+}
+.ready .numbers { gap: 30px; }
+.ready li { background: var(--ready); color: #fff; font-size: 72px; }
+/* Newly ready for 60 s: a static ring, no looping animation. */
+.ready li.new { outline: 6px solid #fff; outline-offset: 4px; }
+.numbers .empty { background: none; color: var(--muted); font-size: 26px; font-weight: 400; padding: 0; text-align: left; }
+footer { padding: 14px 32px; color: var(--muted); font-size: 20px; }
+footer.offline { color: #ffb300; }
+@media (max-width: 800px) {
+  main { grid-template-columns: 1fr; }
+  .ready li { font-size: 52px; }
+  .numbers li { font-size: 36px; }
+}
