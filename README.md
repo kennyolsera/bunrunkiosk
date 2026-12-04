@@ -1,46 +1,68 @@
-# Bun & Run — Self-Order Kiosk (dummy Android app)
+# Bun & Run Restaurant Suite (dummy Android app)
 
-A dummy fast-food self-order kiosk app for demos, UI testing and kiosk-hardware trials.
-Everything is local and simulated: no backend, no network calls, no real payments.
+A demo fast-food restaurant system in one APK with four roles: **Kiosk**, **Cashier**, **Kitchen Display**
+and **Order Ready Board**, plus a **cashless payment simulator**. The menu, orders and payments are all
+simulated. There is no cloud backend and no real money.
 
-## Flow
+## Order flow
 
-1. **Welcome**: choose *Eat In* or *Take Away*.
-2. **Menu**: a category rail (Popular, Burgers, Chicken, Sides, Drinks, Desserts, Breakfast) and a responsive item grid.
-   Tap an item to choose a meal upgrade or size and the quantity.
-3. **Your Order**: change quantities, remove items, see the subtotal, 10% PB1 tax and total.
-4. **Payment**: simulated card reader, a QRIS screen with a fake QR code (auto-approves after 20 s, or tap
-   *Simulate Successful Payment*), or *Pay at Counter*.
-5. **Done**: order number (E### for eat in, T### for take away), receipt, and an automatic return to the
-   start screen after 30 s.
+```
+Kiosk ── card/QRIS (simulated) ──────────────┐
+  └─ "Pay at Counter" → Cashier: To Pay ──────┤
+Cashier: New Order ── cash/card/QRIS/e-wallet ┤
+                                              ▼
+                                     Kitchen Display (PREPARING)
+                                              │  BUMP
+                                              ▼
+                       Order Ready Board shows the number in green (READY)
+                                              │  Cashier "Hand Over" or long-press on board
+                                              ▼
+                                         COLLECTED
+```
 
-Kiosk touches: full-screen immersive mode, screen kept on, a 90-second idle timeout that clears
-the order, and a "Start Over" button on every screen. Prices are in IDR.
+| Role | What it does |
+|---|---|
+| 🖐️ **Self-Order Kiosk** | Eat in or take away → menu → meal and size options → review → pay by card or QRIS, or choose Pay at Counter → order number and receipt. 90-second idle reset. |
+| 🧾 **Cashier (POS)** | **New Order**: fast menu grid with cash (quick-tender buttons, change due), card, QRIS or e-wallet. **To Pay**: collect payment for kiosk "pay at counter" orders. **Ready**: hand orders over. **All Orders**: order list, paid revenue and average kitchen time. |
+| 🍳 **Kitchen Display** | Paid orders as tickets, oldest first. Header turns green, then amber after 4 min, then red after 8 min. Tap items to tick them off, **BUMP** when done, **Recall** to bring a ticket back. Beeps on new orders. |
+| 📺 **Order Ready Board** | Customer-facing "Preparing" and "Ready, please collect" columns. Plays a chime and shows a banner when a number turns ready. Staff can long-press a number to mark it collected. |
+| 💳 **Payment simulator** | Card terminal (tap, or insert + PIN), QRIS (fake QR, 60 s expiry) and e-wallet push (phone number, then customer approval). Every step has **Simulate decline** and **Cancel**, and timeouts work. |
+
+Order numbers run from 101 to 999. Prices are in IDR with 10% PB1 tax.
+
+## Running it
+
+### One device (quick demo)
+Open the app, keep **This device only**, and pick a role. Return to the role menu by long-pressing the logo
+(kiosk and board) or tapping **Exit** (cashier and kitchen), then pick another role. All roles share the same orders.
+
+### Several devices on the same Wi-Fi (real store setup)
+1. On the kitchen tablet, choose **This device is the store hub**. The menu shows its IP address. Open **Kitchen Display**.
+2. On the kiosk, cashier and board devices, choose **Connect to a hub**, enter that IP, tap **Save & Connect**, then pick the role.
+3. Optional: any smart TV or laptop browser can show the board at `http://HUB-IP:8686/`.
+4. Tick **Open the chosen role automatically** on dedicated devices.
+
+Keep the app open on the hub device. Orders are kept in memory, so restarting the hub clears them.
+
+Hub API (plain HTTP on port 8686): `GET /api/orders`, `POST /api/orders`, `POST /api/orders/{id}`, `GET /api/ping`.
 
 ## Build the APK
+- **GitHub**: push to the repo. The workflow in `.github/workflows/build-apk.yml` builds `app-debug.apk`, which
+  you download from **Actions → latest run → Artifacts**.
+- **Android Studio**: open the folder, then choose Build → Build APK(s).
+- **Command line**: `./gradlew assembleDebug` (needs JDK 17+ and the Android SDK).
 
-### Option A: Android Studio (easiest)
-1. Open this folder in Android Studio (File → Open).
-2. Let Gradle sync. It downloads Gradle 8.11.1, AGP 8.7.3 and SDK 34 automatically.
-3. Choose **Build → Build App Bundle(s) / APK(s) → Build APK(s)**.
-4. The APK is at `app/build/outputs/apk/debug/app-debug.apk`.
+Install on Android 8.0+ with `adb install app-debug.apk`, or open the file on the device.
 
-### Option B: command line
-Requires JDK 17+ and the Android SDK, with `ANDROID_HOME` set or a `local.properties` containing `sdk.dir=...`.
-```
-./gradlew assembleDebug
-```
-
-### Option C: GitHub (nothing to install)
-Push this folder to a GitHub repository. The included workflow (`.github/workflows/build-apk.yml`)
-builds the APK on every push. Download it from the run's **Artifacts** section in the Actions tab.
-
-## Install
-Copy the APK to an Android 8.0+ phone or tablet, open it, and allow "Install unknown apps" when prompted.
-Or run `adb install app-debug.apk`.
-
-## Customize
-Everything lives in `app/src/main/java/com/demo/kiosk/MainActivity.java`:
-- `MENU`: items, emoji, prices, and which items appear under "Popular"
-- `MEAL_OPTS`, `SIDE_OPTS`, `DRINK_OPTS`: add-ons and sizes
-- The palette constants at the top of the file, plus `TAX_RATE` and `IDLE_TIMEOUT_MS`
+## Code map (`app/src/main/java/com/demo/kiosk/`)
+| File | Purpose |
+|---|---|
+| `MenuData` | Menu items, categories, meal and size options |
+| `Order` | Order model, statuses, totals, JSON |
+| `OrderStore`, `LocalStore`, `RemoteStore` | Order storage: on this device, or on a hub over Wi-Fi |
+| `HubServer` | Built-in HTTP server and TV board web page |
+| `App` | Network mode (standalone, hub or client) |
+| `LauncherActivity` | Role menu and network setup |
+| `KioskActivity`, `CashierActivity`, `KitchenActivity`, `ReadyBoardActivity` | The four roles |
+| `PaymentSim`, `FakeQrView` | Cashless payment simulator |
+| `BaseActivity` | Shared colours, full-screen mode and UI helpers |
